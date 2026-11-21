@@ -67,20 +67,29 @@ const TARGETS = [
   },
 
   // ---- 网站 ----
-  { dest: path.join(WORKSPACE, 'facesworld', 'favicon-16x16.png'), kind: 'png', size: 16 },
-  { dest: path.join(WORKSPACE, 'facesworld', 'favicon-32x32.png'), kind: 'png', size: 32 },
+  //
+  // 网站主要用 **SVG favicon**（见 facesworld/functions/_lib/meta.js），
+  // 下面这些 PNG 只保留"平台强制要求"的几处：
+  //
+  //   favicon.svg        主图标，纯矢量，所有现代浏览器
+  //   apple-touch-icon   iOS"添加到主屏幕"只认 PNG（180×180）
+  //   android-chrome-*   PWA manifest 的图标，Android 不认 SVG
+  //
+  // 不再生成 favicon-16/32.png 与 favicon.ico —— 现代浏览器都支持
+  // SVG favicon，多备一套只会让"改了图标没生效"更难查（哪份是生效的？）。
+  { dest: path.join(WORKSPACE, 'facesworld', 'favicon.svg'), kind: 'copy' },
+
+  // iOS 主屏幕图标：平台强制，必须 PNG
   { dest: path.join(WORKSPACE, 'facesworld', 'apple-touch-icon.png'), kind: 'png', size: 180 },
+
+  // PWA manifest 图标：Android 强制，必须 PNG
   { dest: path.join(WORKSPACE, 'facesworld', 'android-chrome-192x192.png'), kind: 'png', size: 192 },
   { dest: path.join(WORKSPACE, 'facesworld', 'android-chrome-512x512.png'), kind: 'png', size: 512 },
-  {
-    dest: path.join(WORKSPACE, 'facesworld', 'favicon.ico'),
-    kind: 'ico',
-    icoSizes: [16, 32, 48],
-  },
 
-  // 网站也直接托管一份 SVG：现代浏览器优先用它，矢量不糊。
-  // 内容与源文件相同，所以这里只是复制，不做光栅化。
-  { dest: path.join(WORKSPACE, 'facesworld', 'favicon.svg'), kind: 'copy' },
+  // 旧版 favicon 已不再引用。若文件还在，删掉以免混淆。
+  { dest: path.join(WORKSPACE, 'facesworld', 'favicon.ico'), kind: 'delete' },
+  { dest: path.join(WORKSPACE, 'facesworld', 'favicon-16x16.png'), kind: 'delete' },
+  { dest: path.join(WORKSPACE, 'facesworld', 'favicon-32x32.png'), kind: 'delete' },
 ];
 
 // ============================================================
@@ -181,6 +190,15 @@ async function main() {
     } else if (t.kind === 'copy') {
       fs.copyFileSync(SOURCE, t.dest);
       console.log('  SVG (复制)       ' + rel(t.dest) + '  ' + kb(svg));
+    } else if (t.kind === 'delete') {
+      // 清理不再引用的旧格式。留着的坏处是：以后改图标时，
+      // 浏览器可能仍然请求并显示这份旧文件，看起来像"改了没生效"。
+      if (fs.existsSync(t.dest)) {
+        fs.unlinkSync(t.dest);
+        console.log('  已删除旧格式      ' + rel(t.dest));
+        built++;
+      }
+      continue;
     } else {
       const items = [];
       for (const s of t.icoSizes) {
