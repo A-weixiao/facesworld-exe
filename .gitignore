@@ -1,0 +1,87 @@
+# ============================================================
+# Face's World 桌面端 .gitignore
+#
+# 分三类：
+#   1. 可重新生成的产物      → 忽略
+#   2. 用户/机器本地的数据    → 忽略
+#   3. 运行自测后留下的痕迹  → 忽略
+#
+# 原则：只要一条 `npm run build` + `dotnet publish` 能再生成的东西，
+# 就不进版本库。否则每次 diff 都是几万行压缩后的 JS。
+# ============================================================
+
+# ---------- .NET 构建产物 ----------
+# obj/ 里有 project.assets.json 等中间文件，路径与机器绑定
+# bin/ 是编译输出
+# out/ publish/ 是 dotnet publish 的结果
+#
+# 用无斜杠前缀的写法，这样任意层级的这些目录都被忽略
+# （src/obj、src/bin、src/out、未来多出来的子项目都覆盖到）
+obj/
+bin/
+out/
+publish/
+
+# ---------- 编辑器前端 ----------
+# 依赖：130 MB、2300+ 文件。由 package.json + lock 恢复即可
+editor/node_modules/
+
+# 构建产物：esbuild 的 app.js / worker/*.js / app.css / 资产
+#
+# 注意：这个目录同时是 C# 项目的内嵌资源来源（csproj 里 Include 了它）。
+# 所以发布前必须先 `npm run build`——但产物本身不该进库，
+# 否则每次改一行前端源码都会产生 6.8 MB 的 diff。
+editor/src/dist/
+
+# 自测截图：每次跑 check-*.mjs 都覆盖重写，且 README 不引用它们。
+# 需要给人看的时候单独截图贴到 issue/PR 里，不要进库。
+editor/screenshots/
+
+# 自测临时目录（check-pack-zip / check-shell-packs 会建）
+editor/.tmp-*/
+
+# 自测日志
+editor/selfcheck.err
+
+# 临时下载的测试用 zip
+editor/*.zip
+editor/tests-fixtures/
+
+# ---------- 资源包 ----------
+# 发布目录里的 resourcepacks 是**用户自己的**东西。
+#
+# 注意：因为上面已经忽略了 out/，git 根本不会进入这个目录，
+# 所以这里不需要（也无法生效）再加 gitkeep 之类的否定规则——
+# 被排除目录内部的文件，git 一律不跟踪。
+#
+# 仓库自带的示例包在 examples/ 下，不受影响。
+#
+# 如果想在仓库里留一个"空目录占位"，正确做法是把占位文件放在
+# 一个不被忽略的路径，比如 src/resourcepacks-README.md。
+
+# ---------- 用户与本机数据 ----------
+.vs/
+.vscode/*
+*.user
+*.suo
+*.userprefs
+
+# Rider / VS Code 的本机设置（保留 tasks/launch 之类团队共享的除外）
+.idea/
+
+# 日志与诊断
+*.log
+logs/
+
+# ---------- 系统 ----------
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
+
+# ---------- 其他 ----------
+# 临时下载 / 打好的分发包。
+#
+# 只挡仓库根和 editor 下的，不用全局 *.zip —— 全局规则会连
+# examples/ 里将来可能放的示例包一起挡掉，再靠 ! 否定回来容易看漏。
+/*.zip
+/editor/*.zip

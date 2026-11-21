@@ -1,0 +1,15 @@
+{
+  "id": "sample-mono",
+  "name": "示例 · 单色阅读",
+  "version": "1.0.0",
+  "author": "Face's World",
+  "description": "把站点与编辑器的强调色统一压成灰阶。这是资源包格式的活样例，可以改、可以删。",
+  "site": {
+    "css": ["site.css"],
+    "js": []
+  },
+  "app": {
+    "css": ["app.css"],
+    "js": ["app.js"]
+  }
+}

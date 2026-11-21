@@ -1,0 +1,27 @@
+/* 编辑器侧：调窄侧栏、给锁定行换一个更明显的底色
+ *
+ * 这个文件在编辑器自带样式之后加载，所以同样的选择器可以覆盖默认值。
+ * 用 .fw- 前缀区分"包加的规则"和"自带规则"。
+ */
+
+.fw-pack-mono .sidebar {
+  /* 故意不改宽度：改宽度会影响布局计算，示例里只改颜色 */
+}
+
+/* 锁定行：默认是很淡的暖褐，这里改成更清晰的冷灰 */
+.fw-locked-line {
+  background: rgba(120, 130, 140, 0.1);
+}
+
+.fw-locked-gutter {
+  border-left-color: #5a6570;
+}
+
+/* 侧栏选中态降低饱和度 */
+.file-row.active {
+  background: var(--nav-active-bg);
+}
+
+.tab.active::after {
+  background: #7a8a96;
+}

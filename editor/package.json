@@ -1,0 +1,28 @@
+{
+  "name": "facesworld-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Face's World 独立编辑器（桌面应用内嵌）",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "build:selfcheck": "node build.mjs --selfcheck",
+    "test": "npm run test:editor && npm run test:workers && npm run test:landing && npm run test:site",
+    "test:editor": "node run-selfcheck.mjs",
+    "test:workers": "node check-worker-rpc.mjs",
+    "test:landing": "node check-landing.mjs",
+    "test:site": "node check-site.mjs",
+    "test:packs": "node check-shell-packs.mjs",
+    "test:packs:zip": "node check-pack-zip.mjs",
+    "test:packs:panel": "node check-packs-panel.mjs",
+    "test:packs:logic": "node check-packs.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jszip": "^3.10.1",
+    "monaco-editor": "0.57.0",
+    "playwright": "1.65.1",
+    "sharp": "^0.35.5"
+  }
+}

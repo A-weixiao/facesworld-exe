@@ -1,0 +1,18 @@
+/* 站点侧：把链接与强调色压成灰阶
+ *
+ * 资源包里的 CSS 会覆盖站点样式表，所以这里是"最后一道"，权重够用。
+ * 不要用 !important 硬压——包与包之间可能叠加，硬压会互相打架。
+ */
+
+[data-theme] a,
+[data-theme] .page-action-card,
+[data-theme] .region-content a {
+  text-decoration-color: currentColor;
+}
+
+/* 徽标、标签这类小块元素降低饱和度 */
+[data-theme] .sb-badge,
+[data-theme] .tag-chip,
+[data-theme] .page-action-card:hover {
+  filter: grayscale(1);
+}
