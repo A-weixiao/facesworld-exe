@@ -26,6 +26,13 @@
     <PublishReadyToRun>true</PublishReadyToRun>
 
     <Version>1.0.0</Version>
+    <!--
+      不让 git 提交号进版本号。
+      SDK 默认会把 HEAD 的 sha 追加成 1.0.0+abc1234，
+      发布给用户的程序里显示这串哈希没有意义，也容易让人以为版本不对。
+      真要追溯构建来源，看的是发布包里的文件时间与 git tag。
+    -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <FileVersion>1.0.0.0</FileVersion>
     <Product>Face's World 维基</Product>
     <Company>Face's World</Company>
