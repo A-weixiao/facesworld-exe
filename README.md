@@ -465,3 +465,5 @@ WebView2 就是 Edge 的内核，同内核验证才有意义。
 - **程序级快捷键（F11 / Ctrl+E / Ctrl+Home）在 WebView2 聚焦时不生效**：
   WinForms 的 `KeyDown` 收不到子窗口的按键。编辑器内部的快捷键不受影响。
 - **这个目录不是 git 仓库**：`facesworld-exe` 没有版本控制，改动无法回滚。
+#   f a c e s w o r l d - e x e  
+ 
