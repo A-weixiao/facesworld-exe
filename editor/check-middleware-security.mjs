@@ -1,11 +1,15 @@
-// 中间件安全验证
+// 站点中间件与草稿接口的约定（回退后）
 //
-// 覆盖这一轮从审查里修掉的三处，外加一处审查没发现、我实际验证出来的：
+// 这一份测试记录的是**有意为之的行为**，不是"应该更严格"的期望。
+// 写清楚这一点很重要：草稿公开是产品决定，不是遗漏，
+// 未来若有人想改，先看这里的理由。
 //
-//   ① report-decision 鉴权（上一轮已修，这里防回归）
-//   ② 草稿列表/静态路径的访问控制
-//   ③ policy 正则双重转义
-//   ④ **x-internal-404 请求头可绕过全部路径检查**（审审查里没有，我发现的）
+// 覆盖：
+//   ① 草稿列表与静态草稿页保持公开（回退后的既定行为）
+//   ② x-internal-404 请求头不可绕过路径检查（安全修复，保留）
+//   ③ policy 正则不双重转义
+//   ④ report-decision 必须要求管理员
+//   ⑤ render403 不依赖不存在的路由
 //
 // 用法：node check-middleware-security.mjs
 
@@ -26,93 +30,131 @@ function read(rel) {
   return fs.readFileSync(path.join(SITE, rel), 'utf8');
 }
 
+/** 去掉注释行，只留代码。注释里会引用旧写法作说明，全文匹配会误报。 */
+function codeOnly(src) {
+  return src
+    .split(/\r?\n/)
+    .filter(function (l) {
+      const t = l.trim();
+      return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
+    })
+    .join('\n');
+}
+
 const mw = read('functions/_middleware.js');
+const mwCode = codeOnly(mw);
+const draftsApi = read('functions/api/drafts.js');
 
 // ============================================================
-// ④ 请求头绕过（最严重，先测）
+// ① 草稿公开（回退后的既定行为）
 // ============================================================
-
-// 旧的绕过方式：客户端带一个头就能跳过中间件全部检查
 //
-// 只看**代码行**：修复注释里刻意引用了旧写法作说明，
-// 直接匹配全文会误报。
-const mwCode = mw
-  .split(/\r?\n/)
-  .filter(function (l) {
-    const t = l.trim();
-    return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*');
-  })
-  .join('\n');
+// 沙盒站的草稿列表是公开作品展示区：游客能看到有哪些草稿、作者、
+// 状态，也应该能点开读。要求登录才能看列表会让展示区失去作用。
+//
+// 配套改动：sandbox 站 /drafts/*.html 的静态访问同样放开 ——
+// 能看到列表却打不开任何一篇，没有意义。
+//
+// 因此这里断言的是"保持公开"，不是"要有鉴权"。
 
-const headerBypass = /request\.headers\.get\(\s*['"]x-internal-40[34]['"]\s*\)\s*===\s*['"]1['"]/.test(
-  mwCode,
+check(
+  '草稿列表接口无条件返回全部（公开展示区）',
+  /const drafts = await listDrafts\(env\)/.test(draftsApi),
+  '',
 );
+
+check(
+  '不再引用 listDraftsByAuthor（回退干净）',
+  !/listDraftsByAuthor/.test(draftsApi),
+);
+
+check(
+  '静态草稿路径不做身份拦截',
+  !/dir === 'drafts'/.test(mwCode),
+  '',
+);
+
+check('canReadDraft 已移除', !/function canReadDraft/.test(mwCode));
+
+// 未发布内容因此对所有人可读 —— 这是取舍，写进断言名里让它显眼
+check(
+  '未发布草稿对所有人可读（有意取舍，非疏漏）',
+  /drafts/.test(mwCode) && !/canReadDraft/.test(mwCode),
+);
+
+// ============================================================
+// ② 请求头不可绕过（这一条必须保持修好的状态）
+// ============================================================
+//
+// 旧实现用 request.headers.get('x-internal-404') === '1' 判断
+// "是否内部错误页派生请求"，命中就 next() 跳过全部检查。
+// 请求头客户端完全可控，于是 curl -H 'x-internal-404: 1' 即可
+// 绕过主站目录封禁、admin 站鉴权、草稿检查。
+
+const headerBypass =
+  /request\.headers\.get\(\s*['"]x-internal-40[34]['"]\s*\)\s*===\s*['"]1['"]/.test(mwCode);
 
 check(
   '不再用可伪造的请求头做递归判断',
   !headerBypass,
-  headerBypass ? '仍存在 x-internal-* 头部判断，可被客户端伪造绕过' : '',
+  headerBypass ? '仍存在 x-internal-* 头部判断，可被伪造绕过' : '',
 );
 
-// 递归保护改为路径判断
-check('改用路径判断内部渲染', /isInternalRenderPath/.test(mw));
+check('改用路径判断内部渲染', /isInternalRenderPath/.test(mwCode));
 
-// 模拟：伪造头不再有任何作用
-function shouldSkipMiddleware(headers, pathname) {
-  // 等价于修复后的实现：只看路径
-  const INTERNAL = ['/__internal_render_403__', '/__internal_never_exists_404__'];
-  return INTERNAL.includes(pathname);
+// 等价实现验证：伪造头不再跳过任何检查
+function shouldSkipMiddleware(pathname) {
+  return ['/__internal_render_403__', '/__internal_never_exists_404__'].includes(pathname);
 }
 
 check(
-  '伪造 x-internal-404 头无法绕过 /drafts 检查',
-  shouldSkipMiddleware({ 'x-internal-404': '1' }, '/drafts/secret.html') === false,
+  '伪造请求头无法跳过 /drafts 检查',
+  shouldSkipMiddleware('/drafts/x.html') === false,
 );
-
 check(
-  '伪造 x-internal-403 头无法绕过 /admin 检查',
-  shouldSkipMiddleware({ 'x-internal-403': '1' }, '/admin/review.html') === false,
+  '伪造请求头无法跳过 /admin 检查',
+  shouldSkipMiddleware('/admin/review.html') === false,
 );
-
-// ============================================================
-// ② 草稿访问控制
-// ============================================================
-check('草稿目录有鉴权分支', /if\s*\(dir === 'drafts'\)\s*\{/.test(mw));
-check('存在 canReadDraft', /function canReadDraft/.test(mw));
+check(
+  '伪造请求头无法跳过主站目录封禁',
+  shouldSkipMiddleware('/sandbox/index.html') === false,
+);
 
 // ============================================================
 // ③ policy 正则
 // ============================================================
-check('policy 正则无双反斜杠', !/policy-[a-z]+\\\\\.html/.test(mw));
+check('policy 正则无双反斜杠', !/policy-[a-z]+\\\\\.html/.test(mwCode));
 
 // ============================================================
-// ① report-decision
+// ④ report-decision 鉴权（不能回退，这是真漏洞）
 // ============================================================
 const rd = read('functions/api/report-decision.js');
 check('report-decision 用 requireModerator', /requireModerator/.test(rd));
 check(
-  'report-decision 不再用裸 requireLogin',
+  'report-decision 不用裸 requireLogin',
   !/const\s+r\s*=\s*await\s+requireLogin\s*\(/.test(rd),
 );
 
 // ============================================================
-// render403 不再依赖不存在的路由
+// ⑤ render403 自包含
 // ============================================================
-const render403Body = mw.slice(mw.indexOf('function render403'), mw.indexOf('function render404'));
+const start = mw.indexOf('function render403');
+const end = mw.indexOf('function render404');
+const render403Body = start >= 0 && end > start ? mw.slice(start, end) : '';
+
 check(
-  'render403 返回自包含 HTML（不再 next() 到未知路径）',
+  'render403 返回自包含 HTML',
   /new Response\(html/.test(render403Body) && !/context\.next/.test(render403Body),
-  '',
 );
 check(
-  '403 页面正文与状态码一致（不会显示 404）',
+  '403 正文与状态码一致（不会显示 404 内容）',
   /403/.test(render403Body) && !/404 页面不存在/.test(render403Body),
 );
 
 // ============================================================
-// admin 站鉴权仍完好（防止改中间件时误伤）
+// admin 站鉴权不能被误伤
 // ============================================================
-check('admin 站仍校验 is_admin / is_owner', /is_admin/.test(mw) && /is_owner/.test(mw));
+check('admin 站仍校验 is_admin / is_owner', /is_admin/.test(mwCode) && /is_owner/.test(mwCode));
 
 const failed = results.filter(function (r) {
   return !r.ok;
