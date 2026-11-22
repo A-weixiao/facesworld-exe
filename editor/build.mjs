@@ -3,9 +3,17 @@
 // 产出物全部落在 src/dist/ 下，由 C# 外壳作为内嵌资源加载：
 //
 //   src/dist/index.html     入口页
-//   src/dist/app.js         Monaco + 编辑器界面主 bundle
+//   src/dist/app.js         编辑器主 bundle（Monaco + 全部界面逻辑）
 //   src/dist/app.css        界面样式
 //   src/dist/worker/*.js    三个 Web Worker（editor / html / css）
+//
+// 源码分层（esbuild 从 src/web/app.js 逐个 bundle 进去，无需在脚本里列举）：
+//
+//   src/web/core/          事件、可释放对象、服务容器
+//   src/web/platform/      命令、快捷键、通知、存储
+//   src/web/services/      账号、文档、主题、资源包、工作台、宿主桥
+//   src/web/workbench/     视图与装配
+//   src/web/app.js         入口：只负责启动
 //
 // 为什么把 Monaco 打进 app.js 而不是从 CDN 拉：
 //   应用要能离线打开，不能依赖用户网络。整包 4 MB 出头，桌面应用完全
@@ -154,7 +162,22 @@ if (watch) {
   }
   const resolved = await Promise.all(ctxs);
   await Promise.all(resolved.map((c) => c.watch()));
-  console.log('监听中（改了 src/web/* 需要手动复制到 dist 的两个文件）…');
+
+  // 静态文件（index.html / ui.css）不经过 esbuild，watch 模式下单独盯。
+  // 原先这两个文件改了要手动复制到 dist，容易忘记——于是自测跑的是旧样式。
+  for (const name of ['index.html', 'ui.css']) {
+    const srcPath = path.join(WEB, name);
+    fs.watchFile(srcPath, { interval: 300 }, function () {
+      try {
+        fs.copyFileSync(srcPath, path.join(OUT, name));
+        console.log('已更新 dist/' + name);
+      } catch (e) {
+        console.warn('复制 ' + name + ' 失败:', e.message);
+      }
+    });
+  }
+
+  console.log('监听中（src/web/** 与 index.html / ui.css 都会自动重建）…');
 } else {
   await buildAll();
 }

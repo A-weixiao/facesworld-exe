@@ -34,9 +34,41 @@ function read(rel) {
   return fs.readFileSync(path.join(EXE, rel), 'utf8');
 }
 
+/**
+ * 读取编辑器侧源码，返回拼合后的全文。
+ *
+ * 重构后 app.js 只剩入口，宿主桥接逻辑挪到了 services/host-bridge.js，
+ * 主题在 services/theme.js，注册入口在 workbench/sidebar.js。
+ * 这个脚本断言的是"契约"（window 上挂了什么、谁负责什么），而不是
+ * "某一行代码在哪个文件"——所以把相关文件拼起来一起匹配，
+ * 这样以后继续拆文件也不必再改这里。
+ */
+const EDITOR_SRC_FILES = [
+  'app.js',
+  'services.js',
+  'services/host-bridge.js',
+  'services/theme.js',
+  'services/auth.js',
+  'services/workbench.js',
+  'platform/notification.js',
+  'platform/commands.js',
+  'workbench/sidebar.js',
+  'workbench/commands.js',
+  'workbench/workbench.js',
+];
+
+function readEditorSources() {
+  const parts = [];
+  for (const rel of EDITOR_SRC_FILES) {
+    const full = path.join(WEB, rel);
+    if (fs.existsSync(full)) parts.push(fs.readFileSync(full, 'utf8'));
+  }
+  return parts.join('\n\n// ---- file boundary ----\n\n');
+}
+
 const server = read('EditorServer.cs');
 const program = read('Program.cs');
-const appJs = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
+const appJs = readEditorSources();
 const titleBar = read('AppTitleBar.cs');
 
 // ============================================================
@@ -75,7 +107,7 @@ check(
   /probeEl\.style\.color = raw/.test(program) &&
     /getComputedStyle\(probeEl\)\.color/.test(program),
 );
-check('编辑器提供 __fwApplyHostTheme', /__fwApplyHostTheme/.test(appJs));
+check('宿主桥提供 __fwApplyHostTheme', /__fwApplyHostTheme/.test(appJs));
 check(
   '编辑器主动索取主题（避免页面加载前推送丢失）',
   /fw:need-theme/.test(appJs) && /fw:need-theme/.test(program),
@@ -86,7 +118,7 @@ check('主题推送有去重（颜色没变不重复推）', /_lastPushedTheme/.
 check(
   '编辑器主题不再只读系统偏好',
   /__fwApplyHostTheme/.test(appJs) &&
-    /requestHostTheme\(\)/.test(appJs),
+    /requestTheme\(\)/.test(appJs),
 );
 
 // ============================================================
@@ -134,7 +166,7 @@ check(
   '标题栏未登录文案含"注册"',
   /登录 · 注册/.test(titleBar),
 );
-check('编辑器侧栏有注册按钮', /openAuth\('register'\)/.test(appJs));
+check('编辑器侧栏有注册按钮', /workbench\.action\.register/.test(appJs));
 
 const failed = results.filter(function (r) {
   return !r.ok;

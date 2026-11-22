@@ -51,14 +51,23 @@ facesworld-exe/
 ├── editor/                     ★ 编辑器前端（独立构建）
 │   ├── build.mjs               构建脚本（esbuild）
 │   ├── package.json
-│   ├── run-selfcheck.mjs       编辑器离线自测（27 项）
+│   ├── run-selfcheck.mjs       编辑器离线自测（44 项）
 │   ├── check-worker-rpc.mjs    Monaco Worker 自测
+│   ├── check-lock-scope.mjs    骨架锁定边界用例
+│   ├── check-undo.mjs          拦截后的撤销行为
+│   ├── check-app-sync.mjs      与 C# 外壳的会话 / 主题契约
+│   ├── check-site-auth.mjs     登录复用站点的契约（注入脚本实测）
 │   ├── check-packs*.mjs        资源包自测（逻辑 / zip / 面板 / 真实外壳）
 │   ├── check-landing.mjs       站点落地页自测
 │   ├── check-site.mjs          站点导流改动自测
 │   └── src/
-│       ├── web/                源码
-│       │   ├── app.js          应用外壳：侧栏、标签页、状态栏、资源包面板
+│       ├── web/                源码（分层见下）
+│       │   ├── app.js          入口：只负责启动
+│       │   ├── services.js     服务容器装配
+│       │   ├── core/           事件、可释放对象、依赖注入
+│       │   ├── platform/       命令、快捷键、通知、存储
+│       │   ├── services/       账号、文档、主题、资源包、工作台、宿主桥
+│       │   ├── workbench/      视图与装配
 │       │   ├── monaco-setup.js Monaco 接入 + 骨架锁行
 │       │   ├── skeleton.js     标记解析、区段提取、保存载荷（纯函数）
 │       │   ├── api.js          API 客户端
@@ -88,6 +97,49 @@ editor.html            浏览器里打开时的导流页
 ---
 
 ## 编辑器怎么工作
+
+### 代码分层
+
+编辑器前端参照 VS Code 的 `base / platform / workbench` 三层拆开，依赖方向
+严格单向：
+
+```
+workbench/  视图与装配    标签栏、侧栏、状态栏、预览、命令面板
+    ↓
+services/   业务服务      账号、文档、主题、资源包、工作台状态、宿主桥
+    ↓
+platform/   平台能力      命令、快捷键、通知、存储
+    ↓
+core/       基础设施      事件、可释放对象、依赖注入容器
+```
+
+反向依赖一律用事件解开。比如「登录成功」不是一个函数调用，而是
+`AuthService` 广播 `onDidChangeUser`，状态栏、侧栏、欢迎页各自订阅。
+
+为什么这么拆：改造前是一个 1819 行的 `app.js`，18 个函数共享同一份全局
+状态，每个改状态的地方都得自己记得调 `renderXxx()`——漏一处就是「改了
+但界面没刷新」。现在状态只有服务能改，改完自动广播，界面不存在漏刷的可能。
+
+三个直接可见的收益：
+
+| 能力 | 改造前 | 改造后 |
+|---|---|---|
+| 命令面板（`Ctrl+Shift+P`） | 没有 | 22 条命令可搜索，显示各自快捷键 |
+| 新增一个操作 | 改快捷键表 + 若干按钮的 onclick | 注册一条命令 |
+| 资源包追加快捷键 | 做不到（要改源码） | 可以（`keybindings.register`） |
+
+### 快捷键
+
+| 快捷键 | 作用 |
+|---|---|
+| `Ctrl+Shift+P` / `F1` | 命令面板 |
+| `Ctrl+S` | 保存 |
+| `Ctrl+W` | 关闭当前标签 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签 |
+| `Ctrl+O` | 资源管理器 |
+| `Ctrl+P` | 预览当前页面 |
+| `Ctrl+Shift+T` | 临时切换深浅色（仅本次会话） |
+| `Shift+Alt+F` | 格式化文档 |
 
 ### 页面骨架与区段
 
@@ -133,6 +185,38 @@ Monaco 本身没有"某个范围只读"的能力（那是 CodeMirror 的特性�
 编辑器暴露到局域网。
 
 代理同时负责把 `Origin` 改写成站点源，否则站点的 CSRF 校验会拒绝写操作。
+
+### 登录 / 注册复用站点的界面
+
+**编辑器不自带登录注册框**。点登录时，编辑器只发一句"我要登录"给宿主，
+宿主切回维基视图、调用站点的 `window.fw.openAuth()`，用户看到的就是网站
+上那个一模一样的登录框。登录成功后站点派发 `authchange`，宿主把会话同步
+给本地代理，再切回编辑器——回来时已经登录好了。
+
+```
+编辑器（127.0.0.1）          宿主 C#                  站点（gn0.cc）
+   │                            │                          │
+   ├─ fw:open-site-auth ───────►│                          │
+   │                            ├─ 切到维基视图             │
+   │                            ├─ fw.openAuth('login') ───►│
+   │                            │                          │ 用户填表
+   │                            │◄──── authchange ─────────┤
+   │                            ├─ 同步 Cookie              │
+   │◄── 切回 + 重新读会话 ──────┤                          │
+```
+
+为什么不自己写一套：编辑器与站点不同源，`js/account.js` 无法 import，
+DOM / CSS / CSP 也不通用。曾经就是这么做的，代价是两套认证逻辑各自演进——
+站点那边有邮箱登录、协议勾选、邮箱可用性实时校验、Turnstile，编辑器里
+只有最基础的用户名 + 密码，还多出一套视觉。现在只维护站点那一份。
+
+退出登录同理：会话 Cookie 归站点所有，编辑器手里只是宿主注入的副本，
+自己在本地删掉没有意义。所以退出也回站点执行 `/api/logout`。
+
+一个副作用：活动栏底部原先那个 `◑` 按钮（已登录时退出、未登录时登录，
+没有文字说明）已经删掉了——一个图标两种语义是"莫名多出来的退出按钮"的
+来源。账号操作现在统一在状态栏右侧的账号卡片上（未登录显示「登录」，
+已登录显示头像 + 用户名），退出登录收进命令面板 `Ctrl+Shift+P`。
 
 ---
 
@@ -331,15 +415,9 @@ FacesWorld.exe https://abc123.facesworld.pages.dev
 
 ### 编辑器
 
-| 按键 | 作用 |
-|---|---|
-| `Ctrl + S` | 保存到云端 |
-| `Ctrl + O` | 打开文件列表 |
-| `Ctrl + P` | 预览当前页面 |
-| `Ctrl + W` | 关闭当前标签 |
-| `Ctrl + Tab` | 切换标签 |
-| `Ctrl + Shift + T` | 切换深浅色 |
-| `Shift + Alt + F` | 格式化文档 |
+见上文「[编辑器的快捷键](#快捷键-1)」。编辑器内的按键全部通过
+`platform/keybinding.js` 的注册表声明，同一张表也驱动命令面板右侧的
+快捷键提示——所以那张表与代码永远一致，不会像手写文档这样过期。
 
 ---
 
@@ -397,17 +475,20 @@ Windows 11 自带；Windows 10 多数也自带（Edge 的组件）。没装时�
 
 ## 自测
 
-四个脚本，全部离线运行、不碰生产数据：
+全部离线运行、不碰生产数据：
 
 ```powershell
 cd E:\GitHub\facesworld-exe\editor
 
-npm run test          # 核心四套（49 项）
+npm run test          # 核心五套
 
-npm run test:editor   # 编辑器本体（27 项）：UI、骨架锁行、区段保存、历史、主题
+npm run test:editor   # 编辑器本体（44 项）：UI、骨架锁行、区段保存、历史、
+                      #   主题、命令面板、命令/快捷键注册表、事件驱动的状态同步、
+                      #   认证是否已复用站点
 npm run test:workers  # Monaco Worker（5 项）：格式化、语言服务
 npm run test:landing  # 站点落地页（10 项）
 npm run test:site     # 站点导流改动（7 项）
+npm run test:auth     # 登录复用站点的契约（28 项）：注入脚本实测 + 双向消息路由
 ```
 
 资源包相关（需要先 `dotnet publish`，脚本会自己拉起应用）：
@@ -465,5 +546,3 @@ WebView2 就是 Edge 的内核，同内核验证才有意义。
 - **程序级快捷键（F11 / Ctrl+E / Ctrl+Home）在 WebView2 聚焦时不生效**：
   WinForms 的 `KeyDown` 收不到子窗口的按键。编辑器内部的快捷键不受影响。
 - **这个目录不是 git 仓库**：`facesworld-exe` 没有版本控制，改动无法回滚。
-#   f a c e s w o r l d - e x e  
- 

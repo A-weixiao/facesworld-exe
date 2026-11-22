@@ -471,7 +471,199 @@ async function run() {
     check('切走再切回，内容仍在', false, '未找到两个标签');
   }
 
-  console.log('\n[9] 主题切换');
+  console.log('\n[9] 命令面板（Ctrl+Shift+P）');
+  // 命令面板是重构后新增的核心入口：所有动作都从这里可达
+  await page.keyboard.press('Control+Shift+P');
+  await page.waitForTimeout(300);
+
+  const paletteOpen = await page.evaluate(function () {
+    const el = document.querySelector('.fw-command-palette');
+    return !!el && !el.hidden;
+  });
+  check('命令面板能打开', paletteOpen);
+
+  const paletteItems = await page.locator('.fw-command-item').count();
+  check('面板列出命令', paletteItems > 10, paletteItems + ' 条');
+
+  // 快捷键反查：保存命令应当显示 Ctrl+S
+  const saveKey = await page.evaluate(function () {
+    const rows = Array.from(document.querySelectorAll('.fw-command-item'));
+    const row = rows.find(function (r) {
+      return (r.getAttribute('data-command') || '') === 'workbench.action.files.save';
+    });
+    if (!row) return '';
+    const key = row.querySelector('.fw-command-key');
+    return key ? key.textContent : '';
+  });
+  check('面板显示命令快捷键', /Ctrl\+S/.test(saveKey || ''), saveKey || '');
+
+  // 搜索过滤
+  await page.locator('#commandPaletteInput').fill('主题');
+  await page.waitForTimeout(250);
+  const filteredCount = await page.locator('.fw-command-item').count();
+  check('搜索能过滤命令', filteredCount > 0 && filteredCount < paletteItems, filteredCount + ' 条');
+
+  // Esc 关闭
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+  const paletteClosed = await page.evaluate(function () {
+    const el = document.querySelector('.fw-command-palette');
+    return !el || el.hidden;
+  });
+  check('Esc 能关闭面板', paletteClosed);
+
+  console.log('\n[10] 命令服务与快捷键注册表');
+  const arch = await page.evaluate(function () {
+    const wb = window.__fwWorkbench;
+    if (!wb) return { error: 'no __fwWorkbench' };
+
+    const commands = wb.commands;
+    const keybindings = wb.keybindings;
+
+    const ids = commands.listCommands().map(function (c) {
+      return c.id;
+    });
+
+    return {
+      commandCount: ids.length,
+      hasSave: ids.indexOf('workbench.action.files.save') !== -1,
+      hasClose: ids.indexOf('workbench.action.closeTab') !== -1,
+      hasPalette: ids.indexOf('workbench.action.showCommands') !== -1,
+      saveBinding: keybindings.lookupKeybinding('workbench.action.files.save'),
+      bindings: keybindings.listBindings().length,
+      serviceCount: wb.services.accessor.instantiatedIds.length,
+    };
+  });
+
+  if (arch.error) {
+    check('命令服务可访问', false, arch.error);
+  } else {
+    check(
+      '命令已集中注册',
+      arch.hasSave && arch.hasClose && arch.hasPalette,
+      arch.commandCount + ' 条命令',
+    );
+    check('快捷键可反查', arch.saveBinding === 'Ctrl+S', arch.saveBinding || '(空)');
+    check('快捷键注册表有绑定', arch.bindings >= 8, arch.bindings + ' 条');
+    check('服务容器已装配', arch.serviceCount >= 5, arch.serviceCount + ' 个服务');
+  }
+
+  console.log('\n[11] 事件驱动的状态同步');
+  // 这批断言验证"改状态 → 事件 → 界面自动跟"这条链。
+  // 改造前靠各处手动调 renderXxx()，这里直接改服务，看界面是否自己变。
+  const reactive = await page.evaluate(async function () {
+    const wb = window.__fwWorkbench;
+    if (!wb) return { error: 'no __fwWorkbench' };
+
+    const workbench = wb.workbench;
+    const tabsBefore = document.querySelectorAll('.tab').length;
+
+    // 直接往工作台服务里塞一个标签，不碰 DOM
+    workbench.open('/drafts/reactive-probe.html', { kind: 'readonly', virtual: true });
+    await new Promise(function (r) {
+      setTimeout(r, 150);
+    });
+    const tabsAfter = document.querySelectorAll('.tab').length;
+
+    // 收尾：删掉这个探针标签
+    workbench.close('/drafts/reactive-probe.html');
+    await new Promise(function (r) {
+      setTimeout(r, 150);
+    });
+    const tabsRestored = document.querySelectorAll('.tab').length;
+
+    return {
+      tabsBefore: tabsBefore,
+      tabsAfter: tabsAfter,
+      tabsRestored: tabsRestored,
+    };
+  });
+
+  if (reactive.error) {
+    check('状态变化自动驱动界面', false, reactive.error);
+  } else {
+    check(
+      '状态变化自动驱动界面',
+      reactive.tabsAfter === reactive.tabsBefore + 1 &&
+        reactive.tabsRestored === reactive.tabsBefore,
+      reactive.tabsBefore + ' → ' + reactive.tabsAfter + ' → ' + reactive.tabsRestored,
+    );
+  }
+
+  console.log('\n[12] 认证复用站点（不再自带登录 UI）');
+  // 这一组守的是"编辑器不要再长出一套自己的登录注册面板"。
+  // 曾经编辑器自带 AuthView（288 行），与站点 js/account.js 重复演进：
+  // 站点有邮箱登录、协议勾选、邮箱可用性校验，编辑器只有用户名 + 密码。
+  const authArch = await page.evaluate(function () {
+    const wb = window.__fwWorkbench;
+    if (!wb) return { error: 'no __fwWorkbench' };
+
+    const commands = wb.commands;
+    const ids = commands.listCommands().map(function (c) {
+      return c.id;
+    });
+
+    // 活动栏里不应再有 login/logout/auth 这类按钮
+    const actbarKeys = Array.from(document.querySelectorAll('.actbar-btn')).map(function (b) {
+      return b.getAttribute('data-view') || b.getAttribute('data-action') || '';
+    });
+
+    // 编辑器页面里不应出现自定义认证表单
+    const hasAuthForm =
+      !!document.querySelector('.auth-form') ||
+      !!document.querySelector('.auth-turnstile') ||
+      !!document.getElementById('authEmail');
+
+    return {
+      actbarKeys: actbarKeys,
+      hasAuthForm: hasAuthForm,
+      hasLoginCmd: ids.indexOf('workbench.action.login') !== -1,
+      hasLogoutCmd: ids.indexOf('workbench.action.logout') !== -1,
+    };
+  });
+
+  if (authArch.error) {
+    check('认证架构可检查', false, authArch.error);
+  } else {
+    check(
+      '活动栏没有登录/退出按钮',
+      authArch.actbarKeys.indexOf('login') === -1 &&
+        authArch.actbarKeys.indexOf('logout') === -1 &&
+        authArch.actbarKeys.indexOf('auth') === -1,
+      authArch.actbarKeys.join(','),
+    );
+    check('编辑器页面不含自建认证表单', authArch.hasAuthForm === false);
+    // 命令仍保留（供状态栏卡片与命令面板使用），但实现是委托给站点
+    check('登录命令仍然存在（委托站点）', authArch.hasLoginCmd && authArch.hasLogoutCmd);
+  }
+
+  // 登记一条断言：登录命令的实现必须是"委托宿主"，而不是自己弹面板。
+  //
+  // 直接看源码比在页面里反射服务标识可靠：IHostBridgeService 是 Symbol，
+  // 从 Playwright 的 evaluate 里拿不到。
+  const commandsSrc = fs.readFileSync(
+    path.join(__dirname, 'src', 'web', 'workbench', 'commands.js'),
+    'utf8',
+  );
+  const bridgeSrc = fs.readFileSync(
+    path.join(__dirname, 'src', 'web', 'services', 'host-bridge.js'),
+    'utf8',
+  );
+
+  check(
+    '登录命令委托给站点（requestSiteAuth）',
+    /requestSiteAuth/.test(commandsSrc) && /fw:open-site-auth/.test(bridgeSrc),
+  );
+  check(
+    '退出登录委托给站点（requestSiteLogout）',
+    /requestSiteLogout/.test(commandsSrc) && /fw:site-logout/.test(bridgeSrc),
+  );
+  check(
+    '编辑器不再包含自建认证视图',
+    !fs.existsSync(path.join(__dirname, 'src', 'web', 'workbench', 'auth-view.js')),
+  );
+
+  console.log('\n[13] 主题切换');
   const themeBefore = await page.evaluate(function () {
     return document.documentElement.getAttribute('data-theme');
   });
@@ -489,7 +681,7 @@ async function run() {
     await page.waitForTimeout(400);
   }
 
-  console.log('\n[10] 截图');
+  console.log('\n[14] 截图');
   await page.locator('.actbar-btn[data-view="files"]').click();
   await page.locator('.tab').first().click();
   await page.waitForTimeout(1000);
@@ -498,7 +690,7 @@ async function run() {
   await page.screenshot({ path: path.join(shotDir, 'editor-main.png') });
   console.log('  已保存 screenshots/editor-main.png');
 
-  console.log('\n[11] 控制台错误');
+  console.log('\n[15] 控制台错误');
   // 只把"预期之内"的 404 对应到控制台错误上排除掉。
   //
   // 判据：如果所有 404 都落在 __packs.json（本自测没有应用外壳，必然 404），

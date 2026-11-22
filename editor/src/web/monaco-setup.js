@@ -539,8 +539,7 @@ export function createEditor(container, options) {
     },
 
     /** 用服务端最新内容覆盖当前文件（冲突恢复 / 重新加载） */
-    reload: function (path, text) {
-      const session = sessions.get(path);
+    reload: function (path, text) {      const session = sessions.get(path);
       if (!session) return;
       const value = String(text == null ? '' : text);
       suppress = true;
@@ -569,6 +568,32 @@ export function createEditor(container, options) {
 
     setTheme: function (name) {
       monaco.editor.setTheme(name === 'light' ? 'fw-light' : 'fw-dark');
+    },
+
+    /**
+     * 改缩进宽度（跟随账号偏好 u.tab_size）。
+     *
+     * 只改编辑器选项不够：detectIndentation 在 model 创建时按现有内容猜过一次，
+     * 之后 updateOptions 的 tabSize 只影响"按 Tab 插入几个空格"，不影响已有
+     * model 的缩进推断。所以这里对新旧 model 都显式设一次。
+     */
+    setTabSize: function (size) {
+      const n = Number(size);
+      if (!Number.isFinite(n) || n < 1 || n > 16) return;
+      editor.updateOptions({ tabSize: n, insertSpaces: true });
+      sessions.forEach(function (session) {
+        if (session.model && typeof session.model.updateOptions === 'function') {
+          session.model.updateOptions({ tabSize: n, insertSpaces: true });
+        }
+      });
+    },
+
+    /** 关闭全部文件（退出登录时用，释放所有 model） */
+    closeAll: function () {
+      const paths = Array.from(sessions.keys());
+      for (let i = 0; i < paths.length; i++) {
+        this.close(paths[i]);
+      }
     },
 
     focus: function () {

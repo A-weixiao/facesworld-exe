@@ -1062,64 +1062,124 @@ kbd {
   border-bottom-color: var(--accent);
 }
 
-/* 表单 */
-.auth-form {
+/* 表单样式跟着站点登录框一起移除了 —— 编辑器不再自带登录/注册面板。\n   详见 services/host-bridge.js 的 requestSiteAuth。 */\n\n/* ============================================================
+   命令面板（Ctrl+Shift+P）
+   ============================================================ */
+
+.fw-command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+
+.fw-command-palette[hidden] {
+  display: none;
+}
+
+.fw-command-box {
+  width: min(680px, 92vw);
+  max-height: 62vh;
   display: flex;
   flex-direction: column;
+  background: var(--modal-bg, #141414);
+  border: 1px solid var(--border-main, #3a3a3a);
+  border-radius: 4px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.fw-command-input {
+  flex: 0 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 14px;
+  border: none;
+  border-bottom: 1px solid var(--border-light, #2a2a2a);
+  background: var(--bg-nav, #1a1a1a);
+  color: var(--text-primary, #d4d4d4);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.fw-command-input::placeholder {
+  color: var(--text-muted, #888);
+}
+
+.fw-command-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.fw-command-item {
+  display: flex;
+  align-items: center;
   gap: 12px;
+  padding: 7px 14px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-secondary, #c0c0c0);
+  border-left: 2px solid transparent;
 }
 
-/*
- * hidden 属性必须能真的隐藏。
- *
- * 上面给 .auth-form 设了 display:flex，而 HTML 的 [hidden] 只是
- * "display:none" 的一条低优先级 UA 规则 —— 会被这里的 flex 覆盖，
- * 于是 hidden=true 的表单仍然显示（登录和注册两个表单叠在一起）。
- *
- * 所以显式补一条：hidden 优先。
- */
-.auth-form[hidden] {
-  display: none !important;
+.fw-command-item:hover {
+  background: var(--nav-hover-bg, #2d2d2d);
 }
 
-.auth-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  position: relative;
+.fw-command-item.active {
+  background: var(--nav-active-bg, #3a3a3a);
+  border-left-color: var(--text-muted, #888);
+  color: var(--text-primary, #d4d4d4);
 }
 
-.auth-label {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  letter-spacing: 0.5px;
+.fw-command-item.disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
-.auth-field .fw-input {
-  width: 100%;
+.fw-command-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* 验证码那一行的发送按钮 */
-.auth-field .send-code {
-  align-self: flex-start;
-  margin-top: 2px;
-  padding: 4px 12px;
-  font-size: 11.5px;
+.fw-command-category {
+  color: var(--text-muted, #888);
 }
 
-.auth-turnstile {
-  min-height: 0;
-  margin: 2px 0;
+.fw-command-label {
+  color: inherit;
 }
 
-.auth-tip {
-  font-size: 11.5px;
-  line-height: 1.7;
-  color: var(--text-muted);
+.fw-command-key {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border-light, #2a2a2a);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--text-muted, #888);
+  white-space: nowrap;
 }
 
-.fw-btn.block {
-  display: block;
-  width: 100%;
-  margin-top: 4px;
+.fw-command-empty {
+  padding: 18px 14px;
+  font-size: 12.5px;
+  color: var(--text-muted, #888);
+  text-align: center;
+}
+
+[data-theme='light'] .fw-command-palette {
+  background: rgba(0, 0, 0, 0.18);
+}
+
+[data-theme='light'] .fw-command-box {
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
 }
