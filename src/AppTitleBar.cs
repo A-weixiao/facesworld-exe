@@ -206,7 +206,13 @@ internal sealed class AppTitleBar : Control
         _minRect = new Rectangle(Width - BtnWidth * 3, 0, BtnWidth, Height);
 
         // 账户区在窗口按钮左侧
-        var accW = _loggedIn ? Math.Min(AccountMaxWidth, 34 + TextWidth(_accountName) + 20) : 64;
+        //
+        // 未登录时宽度按文案量出来而不是写死 64：文案是「登录 · 注册」，
+        // 写死会让文字被裁成「登录 · 注」。已登录时按用户名长度算，
+        // 但有上限（AccountMaxWidth），避免长名字把标题挤没。
+        var accW = _loggedIn
+            ? Math.Min(AccountMaxWidth, 34 + TextWidth(_accountName) + 20)
+            : TextWidth("登录 · 注册") + 24;
         _accountRect = new Rectangle(_minRect.X - accW - 6, 0, accW, Height);
 
         // 标题可用宽度（给「站点」按钮留出位置）
@@ -382,11 +388,22 @@ internal sealed class AppTitleBar : Control
 
         if (!_loggedIn)
         {
-            // 未登录：同样用卡片样式画一个「登录」按钮
+            // 未登录：卡片样式的「登录」按钮。
+            //
+            // 为什么不并排放「注册」：
+            //   标题栏只有 40px 高，两个按钮会把右侧挤满，而且
+            //   "登录 / 注册" 这种双入口在窄窗口下会先被压掉。
+            //
+            // 注册入口在哪：点「登录」后打开的是带标签页的面板
+            // （登录 / 注册两页），不会让人找不到。
+            //
+            // 为了让这一点可见，文案写成「登录 · 注册」而不是「登录」——
+            // 用户一眼能看出这里包含注册。
+            var label = card.Width >= 78 ? "登录 · 注册" : "登录";
             DrawCardBackground(g, card);
             TextRenderer.DrawText(
                 g,
-                "登录",
+                label,
                 Font,
                 card,
                 _hover == 2 ? _theme.Text : _theme.TextMuted,

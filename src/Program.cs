@@ -1101,6 +1101,26 @@ internal sealed class ShellForm : Form
         }
     }
 
+    /// <summary>
+    /// 把网页给的色值解析成 Color。
+    ///
+    /// **约定：网页侧必须先把颜色归一成 rgb()/rgba()**（见 ThemeProbeScript
+    /// 里的 norm 函数）。这里只负责最简解析：
+    ///
+    ///   #c0c0c0                  站点 :root 里定义的就是十六进制
+    ///   rgb(192, 192, 192)       浏览器规范化后的形态
+    ///   rgba(192, 192, 192, 0.5) 带 alpha
+    ///
+    /// 为什么不在这里兼容 hsl()：
+    ///   用户设自定义颜色时，custom-color.js 往 :root 写的是 hsl(...)，
+    ///   而同一个变量在默认主题下是 #hex —— 格式随主题变。
+    ///   在 C# 里穷举 CSS 颜色语法是做不完的，而浏览器本身就有解析能力。
+    ///   所以让网页用"赋给临时元素再读回 computedStyle"的方式转一次，
+    ///   C# 只需认一种格式。
+    ///
+    ///   曾经这里只认 #hex 与 rgb()，自定义主题下解析失败静默回退到
+    ///   默认深色 —— 表现就是"顶部栏不跟随自定义颜色"。
+    /// </summary>
     private static Color ParseColor(JsonElement obj, string key, Color fallback)
     {
         if (!obj.TryGetProperty(key, out var v)) return fallback;
@@ -1163,10 +1183,49 @@ internal sealed class ShellForm : Form
         (function () {
           try {
             var cs = getComputedStyle(document.documentElement);
-            function v(name, fallback) {
-              var x = cs.getPropertyValue(name).trim();
-              return x || fallback;
+
+            /**
+             * 把任意 CSS 颜色规范成 "rgb(r, g, b)"。
+             *
+             * 为什么必须在这里归一，而不是让 C# 去解析：
+             *
+             *   getPropertyValue('--bg-nav') 返回的是**原始书写形式**。
+             *   站点默认主题写的是 #1a1a1a，但用户设了自定义颜色后，
+             *   custom-color.js 往 :root 里写的是 hsl(...) —— 于是同一个
+             *   变量在不同主题下返回完全不同的格式。
+             *
+             *   C# 那边只认 #hex 与 rgb()，遇到 hsl() 就解析失败、回退到
+             *   默认深色 —— 表现出来就是"顶部栏不跟随自定义颜色"。
+             *
+             *   在浏览器里借助浏览器的颜色解析能力转一次最省事：
+             *   把这些值赋给一个临时元素的 color，再读回 computedStyle，
+             *   浏览器会统一输出 rgb() / rgba()。
+             */
+            var probeEl = document.createElement('span');
+            probeEl.style.display = 'none';
+            document.documentElement.appendChild(probeEl);
+
+            function norm(name, fallback) {
+              var raw = cs.getPropertyValue(name).trim();
+              if (!raw) return fallback;
+
+              try {
+                probeEl.style.color = '';
+                probeEl.style.color = raw;
+                // 赋值失败时 color 会是空串，说明浏览器不认这个值
+                if (!probeEl.style.color) return fallback;
+                return getComputedStyle(probeEl).color || fallback;
+              } catch (e) {
+                return fallback;
+              }
             }
+
+            var bg = norm('--bg-nav', 'rgb(26, 26, 26)');
+            var text = norm('--text-primary', 'rgb(212, 212, 212)');
+            var border = norm('--border-light', 'rgb(42, 42, 42)');
+
+            probeEl.remove();
+
             var acc = document.querySelector('.account-area .acc-name');
             var av = document.querySelector('.account-area .acc-avatar');
             return JSON.stringify({
@@ -1175,11 +1234,9 @@ internal sealed class ShellForm : Form
               name: acc ? acc.textContent.trim() : '',
               avatar: av ? (av.currentSrc || av.src || '') : '',
               theme: {
-                bg: v('--bg-nav', '#1a1a1a'),
-                bgHover: v('--nav-hover-bg', '#2d2d2d'),
-                text: v('--text-primary', '#d4d4d4'),
-                textMuted: v('--text-muted', '#888888'),
-                border: v('--border-light', '#2a2a2a')
+                bg: bg,
+                text: text,
+                border: border
               },
               colorScheme: document.documentElement.getAttribute('data-theme') || ''
             });
