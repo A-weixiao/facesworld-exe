@@ -58,6 +58,51 @@ const TARGETS = [
     icoSizes: [16, 24, 32, 48, 64, 128, 256],
   },
 
+  // ---- Android ----
+  //
+  // Android 不接受 SVG 作为启动图标（Resources 系统只认位图），
+  // 所以这里必须生成各密度位图。五种密度对应：
+  //   mdpi 48 / hdpi 72 / xhdpi 96 / xxhdpi 144 / xxxhdpi 192
+  //
+  // ic_launcher_round 用同一张图：圆形遮罩由系统在运行时套上，
+  // 我们不需要预先画一个圆。
+  ...['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].map(function (density) {
+    const size = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 }[density];
+    const dir = path.join(
+      WORKSPACE,
+      'facesworld-android',
+      'app',
+      'src',
+      'main',
+      'res',
+      'mipmap-' + density,
+    );
+    return [
+      { dest: path.join(dir, 'ic_launcher.png'), kind: 'png', size: size },
+      { dest: path.join(dir, 'ic_launcher_round.png'), kind: 'png', size: size },
+    ];
+  }).flat(),
+
+  // 自适应图标（API 26+）：前景透明、背景纯色，由系统组合
+  //
+  // 前景图要留出安全边距：系统会裁掉外圈约 18%，
+  // 图形必须落在中间 66% 的"安全区"里，否则会被切掉边角。
+  {
+    dest: path.join(
+      WORKSPACE,
+      'facesworld-android',
+      'app',
+      'src',
+      'main',
+      'res',
+      'drawable',
+      'ic_launcher_foreground.png',
+    ),
+    kind: 'png-inset',
+    size: 432,
+    insetRatio: 0.34,
+  },
+
   // ---- VS Code 扩展 ----
   // Marketplace 要求 128×128 PNG
   {
@@ -163,6 +208,34 @@ async function renderPng(svg, size) {
     .toBuffer();
 }
 
+/**
+ * 渲染一张"带内缩"的图：图形占中间，四周留透明。
+ *
+ * 用于 Android 自适应图标的前景层。系统会把图裁成圆形/圆角方形，
+ * 并吃掉外圈约 18%；图形必须落在中间约 66% 的安全区内。
+ *
+ * 这里用 insetRatio 表示每边留白的比例（0.34 → 图形占中间 32% 宽）。
+ * 之所以留这么多：图标本身是"=|"笑脸，线条细，贴边会被裁得只剩一部分。
+ */
+async function renderPngInset(svg, size, insetRatio) {
+  const inner = Math.max(1, Math.round(size * (1 - insetRatio * 2)));
+  const icon = await sharp(svg, { density: 384 })
+    .resize(inner, inner, {
+      fit: 'contain',
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    })
+    .png()
+    .toBuffer();
+
+  const offset = Math.round((size - inner) / 2);
+  return await sharp({
+    create: { width: size, height: size, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  })
+    .composite([{ input: icon, left: offset, top: offset }])
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+}
+
 async function main() {
   if (!fs.existsSync(SOURCE)) {
     console.error('找不到源文件：' + SOURCE);
@@ -187,6 +260,12 @@ async function main() {
       const buf = await renderPng(svg, t.size);
       fs.writeFileSync(t.dest, buf);
       console.log('  PNG ' + t.size + '×' + t.size + '  ' + rel(t.dest) + '  ' + kb(buf));
+    } else if (t.kind === 'png-inset') {
+      const buf = await renderPngInset(svg, t.size, t.insetRatio || 0.3);
+      fs.writeFileSync(t.dest, buf);
+      console.log(
+        '  PNG ' + t.size + '×' + t.size + ' 内缩  ' + rel(t.dest) + '  ' + kb(buf),
+      );
     } else if (t.kind === 'copy') {
       fs.copyFileSync(SOURCE, t.dest);
       console.log('  SVG (复制)       ' + rel(t.dest) + '  ' + kb(svg));
