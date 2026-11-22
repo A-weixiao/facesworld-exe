@@ -85,35 +85,24 @@ function cacheDom() {
 // 主题
 // ============================================================
 //
-// 编辑器**不再**有自己的深浅色开关。
+// 编辑器**没有**自己的主题设置，完全跟随站点。
 //
-// 理由：站点与编辑器是同一套配色体系，用户在哪里切主题都该一致。
-// 编辑器单独存一个 localStorage 主题，会出现"网页浅色、编辑器深色"
-// 的割裂状态，而且和账号设置里的偏好打架。
+// 为什么不能自己读：
+//   编辑器页面在 http://127.0.0.1:<端口>，站点在 https://facesworld.gn0.cc
+//   —— 不同源，localStorage 互不可见。站点的主题偏好存在站点那边的
+//   localStorage['theme'] 里，编辑器读不到。
 //
-// 现在主题跟随：
-//   1. 账号偏好（站点 /api/bootstrap 里没有主题字段，所以走 2）
-//   2. 站点在 localStorage 的 `theme`（网页切主题时写的就是它）
-//   3. 系统 prefers-color-scheme
-//
-// 优先级从高到低，读到哪个用哪个。
-
-const SITE_THEME_KEY = 'theme';
+// 所以由宿主（C#）转达：它从维基窗口读出实际计算后的色值，推给这里。
+// 这样连"自定义颜色主题"（用户自己选的紫/绿/…）也能一起跟随，
+// 而不只是深色/浅色两档。
 
 /**
- * 推断当前应该用什么主题。
+ * 系统偏好。宿主没推过主题时的初值。
  *
- * 注意：编辑器的 localStorage 是与站点同一个源（都由本地服务提供），
- * 但站点跑在线上域名、编辑器跑在 127.0.0.1 —— **不是同一个源**，
- * 所以拿不到站点的 localStorage。
- *
- * 因此改从颜色变量的实际值判断：本地服务代理的 /api 请求会带上会话，
- * 但主题是纯客户端状态，只能靠"用户上次在编辑器里看到什么"来延续。
- * 这里退回系统偏好，并允许用户在编辑器内用 Ctrl+Shift+T 临时切换（不持久化）。
+ * 只在"宿主还没发话"的极短时间内生效，避免首屏闪成默认深色。
  */
 function detectTheme() {
   try {
-    // 系统偏好：最可靠且与站点默认行为一致
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
       return 'light';
     }
@@ -129,9 +118,10 @@ function applyTheme() {
 }
 
 /**
- * 切换主题：只在本次会话内生效，不写 localStorage。
+ * 切换主题：只在本次会话内临时生效。
  *
- * 不持久化是刻意的 —— 持久化就会和站点/账号的主题设置分叉。
+ * 不持久化是刻意的 —— 主题是站点/账号的设置，编辑器不该有一份独立的。
+ * 刷新或重开编辑器会重新跟随站点。
  */
 function toggleTheme() {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
@@ -1623,6 +1613,13 @@ async function main() {
   cacheDom();
   applyTheme();
 
+  // 向宿主索取当前主题。
+  //
+  // 不能等宿主主动推：它可能在编辑器页面还没加载完时就推过一次
+  // （那时 window.__fwApplyHostTheme 还不存在，消息丢失），
+  // 结果是编辑器停在系统偏好的默认值上。
+  requestHostTheme();
+
   editor = createEditor(dom.editorHost, {
     tabSize: state.tabSize,
     theme: state.theme,
@@ -1720,6 +1717,97 @@ window.__fwReloadPacks = async function () {
     console.warn('[packs] 重载失败', e);
   }
 };
+
+/**
+ * 宿主要求重新读一次会话（见 Program.cs 的 ShowEditorAsync）。
+ *
+ * 场景：用户在维基窗口登录了，切到编辑器 —— 此时宿刚刚把 Cookie
+ * 同步给代理，编辑器需要重新问一次 /api/bootstrap 才知道"已登录"。
+ *
+ * 不需要刷新页面：bootstrap 成功后直接更新侧栏与状态栏即可。
+ */
+window.__fwReloadSession = async function () {
+  try {
+    const before = state.user ? state.user.id : null;
+    await bootstrap();
+    const after = state.user ? state.user.id : null;
+
+    // 登录状态变了才重绘并拉数据，避免每次切视图都全量刷新
+    if (before !== after) {
+      if (state.user) {
+        await Promise.all([loadDrafts(), loadPages()]);
+      } else {
+        state.drafts = [];
+        state.pages = [];
+      }
+      renderSidebar();
+      renderStatus();
+    }
+  } catch (e) {
+    console.warn('[session] 重新读取登录状态失败', e);
+  }
+};
+
+/**
+ * 宿主推送主题（见 Program.cs 的 PushThemeToEditor）。
+ *
+ * 收到的是一整套**算好的色值**，不是一个"深色/浅色"标签 ——
+ * 因为用户可能设了自定义颜色（紫色、绿色…），编辑器要跟着变，
+ * 而不只是切换明暗。
+ *
+ * 做法是直接覆盖根元素上的 CSS 变量。编辑器自己的样式全部引用这些
+ * 变量，所以一处覆盖就能让整个界面跟着变。
+ */
+window.__fwApplyHostTheme = function (theme) {
+  if (!theme) return;
+
+
+  try {
+    const root = document.documentElement;
+    const map = {
+      '--bg-body': theme.bg,
+      '--bg-wrapper': theme.bg,
+      '--bg-content': theme.bg,
+      '--bg-sidebar': theme.bg,
+      '--bg-nav': theme.bg,
+      '--bg-card': theme.bg,
+      '--nav-hover-bg': theme.bgHover,
+      '--nav-active-bg': theme.bgHover,
+      '--text-primary': theme.text,
+      '--text-secondary': theme.textMuted,
+      '--text-muted': theme.textMuted,
+      '--text-link': theme.textMuted,
+      '--border-main': theme.border,
+      '--border-light': theme.border,
+      '--border-hover': theme.textMuted,
+    };
+
+    Object.keys(map).forEach(function (k) {
+      if (map[k]) root.style.setProperty(k, map[k]);
+    });
+
+    // Monaco 用主题名而不是 CSS 变量，只能按明暗分两档。
+    // 自定义颜色在编辑器里的体现是"界面跟着变"，代码高亮仍是两套之一 ——
+    // 给 Monaco 传任意色值需要生成完整的 token 规则，代价远超收益。
+    state.theme = theme.isLight ? 'light' : 'dark';
+    if (editor) editor.setTheme(state.theme);
+    root.setAttribute('data-theme', state.theme);
+
+    renderStatus();
+  } catch (e) {
+    console.warn('[theme] 应用宿主主题失败', e);
+  }
+};
+
+// 宿主可能在编辑器页面加载完成之前就推过主题（那时这个函数还不存在）。
+// 主动去要一次，避免停在系统偏好的默认值上。
+function requestHostTheme() {
+  try {
+    if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+      window.chrome.webview.postMessage({ type: 'fw:need-theme' });
+    }
+  } catch (e) {}
+}
 
 main().catch(function (e) {
   console.error('[editor] 启动失败', e);

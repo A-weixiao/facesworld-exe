@@ -45,6 +45,9 @@ internal sealed class EditorServer : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly HttpClient _http;
 
+    /// <summary>保留 handler 引用，用于注入会话 Cookie（见 SetSessionCookies）。</summary>
+    private readonly HttpClientHandler _httpHandler;
+
     private readonly ResourcePackStore _packs;
 
     /// <summary>内嵌资源缓存：请求路径 → (字节, MIME)。资源不可变，直接常驻。</summary>
@@ -68,6 +71,60 @@ internal sealed class EditorServer : IDisposable
 
     public int Port { get; }
 
+    /// <summary>
+    /// 把站点会话 Cookie 同步进代理的 CookieContainer。
+    ///
+    /// 为什么需要这个入口：
+    ///
+    ///   维基窗口与编辑器是两个 WebView2 实例，各自的 Cookie 存储独立；
+    ///   而编辑器的 /api 请求由本服务用 CookieContainer 转发到站点 ——
+    ///   那是**第三个**存储。三者互不相通。
+    ///
+    ///   结果是：用户在维基窗口登录了，切到编辑器却显示"未登录"，
+    ///   因为代理手里一个 Cookie 都没有。
+    ///
+    /// 调用时机由宿主决定（见 Program.cs 的 SyncSessionToEditorAsync）：
+    ///   维基导航完成、以及编辑器切到前台之前。都是"登录状态可能变了"的时刻。
+    ///
+    /// 只接受站点域下的 Cookie —— WebView2 的 CookieManager 可能返回别的域的
+    /// 条目，塞给 HttpClient 也只会被忽略，不如挡在外面。
+    /// </summary>
+    public void SetSessionCookies(IEnumerable<(string Name, string Value)> cookies)
+    {
+        var handler = _httpHandler;
+        if (handler is null) return;
+
+        var uri = new Uri(_siteOrigin);
+        var added = 0;
+
+        foreach (var (name, value) in cookies)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            try
+            {
+                handler.CookieContainer.Add(
+                    new Cookie(name, value)
+                    {
+                        Domain = uri.Host,
+                        Path = "/",
+                        // 站点下发的是 Secure，这里也标上；
+                        // HttpOnly 是服务端属性，客户端加不加都不影响发送。
+                        Secure = uri.Scheme == Uri.UriSchemeHttps,
+                    }
+                );
+                added++;
+            }
+            catch (Exception)
+            {
+                // 名字或值非法（比如含逗号）时 Add 会抛异常。
+                // 单个 Cookie 失败不该影响其余的。
+            }
+        }
+
+        Log.Info("已同步 " + added + " 个会话 Cookie 给编辑器代理");
+    }
+
     public EditorServer(string siteOrigin, ResourcePackStore packs)
     {
         _siteOrigin = siteOrigin.TrimEnd('/');
@@ -78,7 +135,11 @@ internal sealed class EditorServer : IDisposable
 
         // Cookie 要跨请求保留，所以必须让 HttpClient 持有 CookieContainer。
         // 站点登录写的是 sid=…，后续所有 /api/* 请求靠它鉴权。
-        var handler = new HttpClientHandler
+        //
+        // 保留 handler 引用：会话 Cookie 需要由宿主从维基窗口同步进来
+        // （见 SetSessionCookies）。两个 WebView2 与我们这个代理是三套
+        // 独立的 Cookie 存储，不同步的话编辑器永远是"未登录"。
+        _httpHandler = new HttpClientHandler
         {
             UseCookies = true,
             CookieContainer = new CookieContainer(),
@@ -86,7 +147,7 @@ internal sealed class EditorServer : IDisposable
             AutomaticDecompression = DecompressionMethods.All,
         };
 
-        _http = new HttpClient(handler)
+        _http = new HttpClient(_httpHandler)
         {
             Timeout = TimeSpan.FromSeconds(60),
         };

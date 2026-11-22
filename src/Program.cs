@@ -672,6 +672,25 @@ internal sealed class ShellForm : Form
             {
                 _webEditor.Visible = true;
                 _titleBar.TitleText = "编辑器";
+
+                // 切回编辑器时补一次同步。
+                //
+                // 用户可能在维基窗口登录/登出/换主题，然后才切过来 ——
+                // 那些变化只发生在维基窗口，编辑器毫不知情。
+                // 这里有维基窗口可以读 Cookie 与配色，正好补上。
+                if (_webWiki.CoreWebView2 is { } wikiCore)
+                {
+                    await SyncSessionToEditorAsync(wikiCore);
+                }
+                PushThemeToEditor();
+
+                // 让编辑器重新拉一次用户状态（会话刚刚可能变了）
+                if (_webEditor.CoreWebView2 is { } editorCore)
+                {
+                    _ = editorCore.ExecuteScriptAsync(
+                        "window.__fwReloadSession && window.__fwReloadSession();"
+                    );
+                }
             }
         }
         catch (Exception ex)
@@ -784,6 +803,118 @@ internal sealed class ShellForm : Form
     private string _lastAccountName = "\u0000";
 
     /// <summary>
+    /// 把维基窗口的站点 Cookie 同步给编辑器代理。
+    ///
+    /// 为什么必须有这一步：
+    ///
+    ///   应用里有**三套互相独立的 Cookie 存储**：
+    ///
+    ///     1. 维基窗口的 WebView2（用户在这里登录）
+    ///     2. 编辑器窗口的 WebView2（它自己的浏览器配置）
+    ///     3. EditorServer 的 CookieContainer（/api 转发时用它）
+    ///
+    ///   编辑器页面的 fetch 打到本地服务，本地服务再转发到站点 —— 用的是
+    ///   第 3 套。用户在第 1 套里登录，第 3 套一无所知，于是编辑器永远
+    ///   显示"未登录"、拉不到草稿列表。
+    ///
+    /// 取哪些 Cookie：
+    ///   只取站点域下的。WebView2 的 CookieManager 会返回这个配置里所有的
+    ///   Cookie（可能包含 Cloudflare 的、别的域的），全塞进去没意义。
+    ///
+    /// 调用时机：维基每次导航完成。登录、登出、换账号都会触发导航，
+    /// 正好覆盖所有会话状态变化的时刻。
+    /// </summary>
+    private async Task SyncSessionToEditorAsync(CoreWebView2 core)
+    {
+        var server = _server;
+        if (server is null) return;
+
+        try
+        {
+            var cookies = await core.CookieManager.GetCookiesAsync(_homeUrl);
+            var pairs = new List<(string, string)>();
+
+            foreach (var c in cookies)
+            {
+                // 只要站点自己的域。子站（sandbox./admin.）也算：
+                // 会话 Cookie 的 domain 是 .facesworld.gn0.cc 这类共享域。
+                if (!c.Domain.EndsWith(new Uri(_homeUrl).Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                pairs.Add((c.Name, c.Value));
+            }
+
+            server.SetSessionCookies(pairs);
+        }
+        catch (Exception ex)
+        {
+            // 同步失败不该影响阅读。代价是编辑器里仍显示未登录，
+            // 用户可以去编辑器里手动登录一次。
+            Log.Warn("同步会话到编辑器失败", ex);
+        }
+    }
+
+    /// <summary>
+    /// 把当前主题推给编辑器。
+    ///
+    /// 编辑器与站点不同源（127.0.0.1 vs facesworld.gn0.cc），读不到站点的
+    /// localStorage，所以主题偏好只能由宿主转达。
+    ///
+    /// 传的是**计算好的色值**而不是"深色/浅色"这个标签：
+    /// 用户可能设了自定义颜色（紫色、绿色…），编辑器要跟着一起变，
+    /// 不能只切深浅。编辑器侧收到后直接写 CSS 变量，不需要再算一遍。
+    ///
+    /// 编辑器还没打开时什么都不做 —— 它启动时会通过 window.__fwHostTheme
+    /// 主动取一次（见 app.js 的 initThemeFromHost）。
+    /// </summary>
+    private void PushThemeToEditor()
+    {
+        var core = _webEditor?.CoreWebView2;
+        if (core is null)
+        {
+            // 编辑器还没打开。它启动时会自己来要一次（fw:need-theme），
+            // 所以这里不必排队，直接返回。
+            return;
+        }
+
+        // 颜色转成 #rrggbb 字符串，编辑器侧直接写进 CSS 变量。
+        var payload = JsonSerializer.Serialize(
+            new
+            {
+                bg = ToHex(_theme.Bg),
+                bgHover = ToHex(_theme.BgHover),
+                text = ToHex(_theme.Text),
+                textMuted = ToHex(_theme.TextMuted),
+                border = ToHex(_theme.Border),
+                isLight = _theme.IsLightBg,
+            }
+        );
+
+        // 颜色没变就不重复推。
+        //
+        // 同步会在每次导航、每次切视图时触发，无条件推送会让编辑器反复
+        // 重设 CSS 变量（视觉上可能闪一下），日志也会被刷满。
+        if (payload == _lastPushedTheme) return;
+        _lastPushedTheme = payload;
+
+        Log.Info("推送主题到编辑器：" + payload);
+
+        _ = core.ExecuteScriptAsync(
+            "window.__fwApplyHostTheme && window.__fwApplyHostTheme(" + payload + ");"
+        );
+    }
+
+    /// <summary>上次推给编辑器的主题 JSON，用于去重。</summary>
+    private string _lastPushedTheme = "";
+
+    /// <summary>Color → "#rrggbb"。编辑器侧用 CSS 变量，需要字符串形式。</summary>
+    private static string ToHex(Color c)
+    {
+        return $"#{c.R:x2}{c.G:x2}{c.B:x2}";
+    }
+
+    /// <summary>
     /// 从网页读标题与配色，刷新自绘标题栏。
     ///
     /// 为什么配色要从网页读而不是在 C# 里维护一套：
@@ -852,6 +983,14 @@ internal sealed class ShellForm : Form
                 {
                     _theme = UiTheme.From(bg, text, border);
                     _titleBar.SetTheme(_theme);
+
+                    // 把主题告诉编辑器。
+                    //
+                    // 编辑器在 127.0.0.1 上，与站点不同源，**读不到站点的
+                    // localStorage**（站点的 theme 偏好存在那里）。所以只能
+                    // 由宿主转达：这里拿到什么就推给编辑器，让两边的
+                    // 深浅色 / 自定义配色保持一致。
+                    PushThemeToEditor();
                 }
             }
         }
@@ -1404,6 +1543,31 @@ internal sealed class ShellForm : Form
 
         ConfigureWebView(web, isEditor: true);
 
+        // 编辑器的消息通道：它启动时会来要主题。
+        //
+        // 为什么不让宿主主动推：编辑器页面加载完成之前，
+        // window.__fwApplyHostTheme 还不存在，推过去的消息会丢。
+        // 让它就绪后自己来要，宿主这里只负责应答。
+        if (web.CoreWebView2 is { } editorCore)
+        {
+            editorCore.WebMessageReceived += (_, e) =>
+            {
+                try
+                {
+                    var raw = e.WebMessageAsJson;
+                    if (raw is null) return;
+                    if (raw.IndexOf("fw:need-theme", StringComparison.Ordinal) != -1)
+                    {
+                        PushThemeToEditor();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("处理编辑器消息失败", ex);
+                }
+            };
+        }
+
         // 令牌走 URL 参数：编辑器页面读出来存进 sessionStorage，
         // 之后所有 fetch 带请求头、所有 <link>/<script> 带查询参数。
         web.Source = new Uri(
@@ -1500,6 +1664,15 @@ internal sealed class ShellForm : Form
                 // 网页自己的账户按钮在应用里是多余的：标题栏已经有账户区，
                 // 而网页那个位置会被窗口按钮压住。顺带修正左侧栏定位。
                 await ApplyAppStylesAsync(core);
+
+                // 把维基窗口的会话 Cookie 同步给编辑器代理。
+                //
+                // 三套独立的 Cookie 存储：
+                //   维基 WebView2 / 编辑器 WebView2 / EditorServer 的 CookieContainer
+                // 用户在维基登录，编辑器那侧一点都收不到，于是永远显示"未登录"。
+                // 这里在每次导航完成后同步一次 —— 登录、登出、切换账号都会
+                // 触发导航，正好覆盖所有会话状态变化的时机。
+                await SyncSessionToEditorAsync(core);
 
                 // 观察主题/标题变化，让标题栏跟着变
                 await InstallThemeWatcherAsync(core);
