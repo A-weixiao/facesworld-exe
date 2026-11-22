@@ -61,9 +61,14 @@ internal sealed class EditorServer : IDisposable
     /// 任何一个程序（或网页发起的盲 CSRF）只要猜到端口，就能拿用户的
     /// 会话去删页面、改密码。
     ///
-    /// 令牌怎么传到页面：不放 URL 里（会进历史记录、Referer），
-    /// 由 C# 在导航前用 WebView2 的 AddWebResourceRequestedFilter +
-    /// 注入脚本写入 sessionStorage。见 Program.cs 的 InjectHostBootstrap。
+    /// 令牌怎么传到页面：**不放 URL**（会进历史记录、Referer、复制链接），
+    /// 由 C# 在文档创建时用 AddScriptToExecuteOnDocumentCreatedAsync
+    /// 注入 sessionStorage —— 站点侧读 fw:hostToken，编辑器读
+    /// fw:editorToken。见 Program.cs 的 InitWikiAsync / InitEditorAsync。
+    ///
+    /// 查询参数这条通道仍然保留（CheckToken 会读 __fw_token），因为
+    /// &lt;link&gt;/&lt;script&gt; 无法自定义请求头；但它只用于资源加载，
+    /// 不再承载"页面入口的令牌传递"。
     /// </summary>
     public string Token { get; } = Convert.ToHexString(
         System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)
@@ -506,6 +511,15 @@ internal sealed class EditorServer : IDisposable
                 app = new { css = p.Manifest.App.Css, js = p.Manifest.App.Js },
                 error = p.Error,
                 source = Path.GetFileName(p.SourcePath),
+                // 内容指纹。
+                //
+                // 编辑器侧用 URL 做"这个文件插过没有"的去重键。没有指纹时，
+                // 用户改了包里的 CSS 内容、点「重载资源包」，URL 没变 →
+                // 被判为"已插过"而跳过，改动看起来完全不生效。
+                //
+                // 把内容哈希拼进 URL 后，内容一变 URL 就变，重载才会真的
+                // 重新加载。这正是文档里承诺的行为。
+                rev = p.ContentHash,
             })
             .ToArray();
 
@@ -641,6 +655,15 @@ internal sealed class EditorServer : IDisposable
             // Cookie 由 CookieContainer 统一管理，这里跳过，否则会和
             // 容器里的会话打架。
             if (key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // 本地访问令牌绝对不能转发到上游。
+            //
+            // 它是「本机请求来自应用内部」的凭据，只在 127.0.0.1 这一侧
+            // 有意义。转发出去会落到线上站点的日志里（Cloudflare 会记录
+            // 请求头），等于把一个本机凭据写进第三方的日志系统。
+            //
+            // 上游也不需要它：代理用的是自己的 CookieContainer 会话。
+            if (key.Equals("X-FW-Token", StringComparison.OrdinalIgnoreCase)) continue;
 
             upstream.Headers.TryAddWithoutValidation(key, values);
         }

@@ -60,6 +60,15 @@ internal sealed class LoadedPack
     /// <summary>出问题的包：仍列出，但标记原因，让用户知道为什么没生效。</summary>
     public string? Error { get; init; }
 
+    /// <summary>
+    /// 包内容指纹（清单 + 各声明文件的哈希）。
+    ///
+    /// 用途：编辑器侧用 URL 判断"这个文件插过没有"。没有指纹时，改了包里的
+    /// CSS 内容再点「重载资源包」，URL 不变 → 被判为已插过而跳过 → 改动
+    /// 看起来不生效。把指纹拼进 URL，内容一变 URL 就变。
+    /// </summary>
+    public string ContentHash { get; init; } = "";
+
     public bool Ok => Error is null;
 }
 
@@ -138,8 +147,15 @@ internal sealed class ResourcePackStore
             result.Add(LoadFromZip(file));
         }
 
-        // 3. 按 id 去重：同 id 时 zip 优先（下载来的包更新更可信），
-        //    目录形态更适合本地开发调试，重名时保留先遇到的，另一个标冲突。
+        // 3. 按 id 去重：重名时保留先加载的那个，后面的跳过。
+        //
+        //    加载顺序是"先目录、后 zip"（见上面第 1、2 步），所以同一个 id
+        //    同时存在目录形态与 zip 形态时，**目录优先**。
+        //
+        //    这里曾经注释成"zip 优先（下载来的包更新更可信）"，与代码相反。
+        //    两者其实没有谁更可信：目录也可能是从 zip 解压出来的，而本地
+        //    开发者更希望自己的目录版本生效。保持现状（目录优先），
+        //    把注释改成实际行为。
         var deduped = new List<LoadedPack>();
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in result.OrderBy(p => p.Ok ? 0 : 1))
@@ -198,6 +214,7 @@ internal sealed class ResourcePackStore
                 Manifest = manifest,
                 Directory = dir,
                 SourcePath = dir,
+                ContentHash = ComputeContentHash(dir, manifest, manifestPath),
             };
         }
         catch (Exception ex)
@@ -247,6 +264,8 @@ internal sealed class ResourcePackStore
                 Manifest = manifest,
                 Directory = target,
                 SourcePath = zipPath,
+                // zip 的缓存目录名已经带内容哈希，直接复用它即可
+                ContentHash = hash,
             };
         }
         catch (Exception ex)
@@ -287,6 +306,51 @@ internal sealed class ResourcePackStore
     {
         using var stream = File.OpenRead(path);
         var bytes = SHA256.HashData(stream);
+        return Convert.ToHexString(bytes, 0, 6).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 算一个包的内容指纹：清单文本 + 每个声明文件的哈希。
+    ///
+    /// 用短哈希（6 字节十六进制）就够——它只需要在"用户改了内容"这件事
+    /// 上产生不同值，不需要抗碰撞。
+    ///
+    /// 文件读不到时跳过而不报错：ValidateManifest 已经确认过文件存在，
+    /// 走到这里读失败只可能是并发删除，让指纹少一个分量即可。
+    /// </summary>
+    private static string ComputeContentHash(string dir, PackManifest manifest, string manifestPath)
+    {
+        var sb = new System.Text.StringBuilder();
+
+        try
+        {
+            sb.Append(HashFile(manifestPath));
+        }
+        catch (Exception)
+        {
+            sb.Append("nomanifest");
+        }
+
+        var declared = new List<string>();
+        declared.AddRange(manifest.Site.Css ?? new List<string>());
+        declared.AddRange(manifest.Site.Js ?? new List<string>());
+        declared.AddRange(manifest.App.Css ?? new List<string>());
+        declared.AddRange(manifest.App.Js ?? new List<string>());
+
+        foreach (var rel in declared)
+        {
+            try
+            {
+                var full = Path.GetFullPath(Path.Combine(dir, rel));
+                if (File.Exists(full)) sb.Append(':').Append(HashFile(full));
+            }
+            catch (Exception)
+            {
+                // 单个文件读失败不影响整体指纹
+            }
+        }
+
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToHexString(bytes, 0, 6).ToLowerInvariant();
     }
 

@@ -49,6 +49,12 @@ internal sealed class ShellForm : Form
 {
     private readonly string _homeUrl;
 
+    /// <summary>关窗确认已通过，允许真正关闭。</summary>
+    private bool _allowClose;
+
+    /// <summary>关窗检查正在进行中，防止重入。</summary>
+    private bool _closeCheckRunning;
+
     // 两个视图各用一个 WebView2：切换时只做显示/隐藏，
     // 网页状态（滚动位置、开着的面板）不会因为切走而丢。
     // WebView2 共享同一个浏览器进程与用户数据目录，第二个实例的开销
@@ -122,7 +128,7 @@ internal sealed class ShellForm : Form
         LoadPacks();
 
         Shown += async (_, _) => await StartUpAsync();
-        FormClosing += (_, _) => SaveWindowState();
+        FormClosing += OnFormClosing;
 
         // 最大化/还原时刷新标题栏上的按钮图标
         Resize += (_, _) =>
@@ -302,6 +308,134 @@ internal sealed class ShellForm : Form
     /// 维基视图与编辑器各自持有一份已注入的样式/脚本，不会自动感知磁盘变化，
     /// 所以这里刷新编辑器那一侧。维基下次刷新页面时会重新拉清单。
     /// </summary>
+    /// <summary>
+    /// 下载资源包前的确认。
+    ///
+    /// 为什么必须问：资源包落进 resourcepacks 后，下次加载会解压并把包里的
+    /// app.js 以 &lt;script&gt; 插进编辑器页面 —— 那就是在本地执行代码。
+    /// 这和"装一个软件"是同一级别的事，不能因为"点了下载链接"就默认同意。
+    ///
+    /// 默认按钮刻意是"取消"：用户手滑点到下载时，回车不该直接装上一个会
+    /// 执行代码的包。
+    /// </summary>
+    private bool ConfirmInstallPack(string fileName)
+    {
+        try
+        {
+            var result = MessageBox.Show(
+                this,
+                "即将把 " + fileName + " 安装为资源包。\n\n"
+                    + "资源包会在加载时执行其中的脚本，可以读取你在本站的登录状态。\n"
+                    + "只安装你信任来源的资源包。\n\n"
+                    + "要安装吗？",
+                "安装资源包",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2 // 默认停在"否"
+            );
+
+            return result == DialogResult.Yes;
+        }
+        catch (Exception ex)
+        {
+            // 确认框都弹不出来时，按"拒绝"处理 —— 宁可少装一个包
+            Log.Warn("资源包安装确认失败，已拒绝", ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 关窗时检查未保存的改动。
+    ///
+    /// 这是整条退出路径上唯一没有确认的地方：关标签有确认、退出登录有确认，
+    /// 而"关掉整个应用"是最贵的一个 —— 用户可能开着五六个改了没存的页面，
+    /// 点一下 X 全没了，而且没有任何提示。
+    ///
+    /// 做法是先拦下关闭（e.Cancel = true），再异步问编辑器有没有脏文件；
+    /// 确认后才真正关。异步是因为要 ExecuteScriptAsync，而 FormClosing
+    /// 是同步事件，不能在里面 await。
+    /// </summary>
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        SaveWindowState();
+
+        // 已经问过一遍并得到确认 → 放行
+        if (_allowClose) return;
+
+        // 编辑器还没打开过，就不可能有未保存的云端文件
+        if (_webEditor?.CoreWebView2 is null) return;
+
+        e.Cancel = true;
+
+        // 防止"用户在确认框上连点 X"重入
+        if (_closeCheckRunning) return;
+        _closeCheckRunning = true;
+
+        _ = CheckDirtyBeforeCloseAsync();
+    }
+
+    /// <summary>关窗前问一次编辑器是否还有未保存的改动。</summary>
+    private async Task CheckDirtyBeforeCloseAsync()
+    {
+        try
+        {
+            var core = _webEditor?.CoreWebView2;
+            if (core is null)
+            {
+                CloseForReal();
+                return;
+            }
+
+            var raw = await core.ExecuteScriptAsync(
+                "(function(){"
+                    + "try{"
+                    + "var w=window.__fwWorkbench;"
+                    + "if(!w) return '0';"
+                    + "return String(w.workbench.dirtyCount||0);"
+                    + "}catch(e){return '0';}"
+                    + "})()"
+            );
+
+            // ExecuteScriptAsync 返回的是 JSON，数字会带引号也可能不带
+            var text = (raw ?? "0").Trim().Trim('"');
+            int.TryParse(text, out var dirty);
+
+            if (dirty > 0)
+            {
+                var answer = MessageBox.Show(
+                    this,
+                    "还有 " + dirty + " 个文件没有保存到云端。\n\n确定要退出吗？未保存的改动会丢失。",
+                    "退出 Face's World",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2 // 默认停在"否"
+                );
+
+                if (answer != DialogResult.Yes)
+                {
+                    _closeCheckRunning = false;
+                    return;
+                }
+            }
+
+            CloseForReal();
+        }
+        catch (Exception ex)
+        {
+            // 检查失败不该把用户卡在关不掉的状态里 —— 放行
+            Log.Warn("关窗前检查未保存失败，直接退出", ex);
+            CloseForReal();
+        }
+    }
+
+    /// <summary>真正关窗（跳过本方法的拦截）。</summary>
+    private void CloseForReal()
+    {
+        _allowClose = true;
+        _closeCheckRunning = false;
+        Close();
+    }
+
     private void OnPacksChanged()
     {
         if (InvokeRequired)
@@ -345,11 +479,17 @@ internal sealed class ShellForm : Form
     /// <summary>
     /// 维基视图的落点地址。
     ///
-    /// 带两个参数：
-    ///   __fw_host=<端口>   站点据此判断"这次访问来自应用"，去拉本地资源包
-    ///   __fw_token=<令牌>  访问本地服务所需（见 EditorServer.CheckToken）
+    /// 只带 __fw_host=<端口>：站点据此判断"这次访问来自应用"，去拉本地
+    /// 资源包。
     ///
-    /// 普通浏览器永远没有这些参数，所以站点对它们的行为不变。
+    /// **不带令牌**。令牌由 InitWikiAsync 通过
+    /// AddScriptToExecuteOnDocumentCreatedAsync 注入 sessionStorage，
+    /// 站点侧 host-detect.js 从那里读（键名 fw:hostToken）。
+    ///
+    /// 为什么不放 URL：URL 会进浏览历史、可能进 Referer、也会出现在
+    /// "复制链接"里。令牌是本地服务唯一的授权凭据，不该出现在这些地方。
+    ///
+    /// 普通浏览器永远没有这个参数，所以站点对它们的行为不变。
     /// </summary>
     private string WikiUrlWithHost()
     {
@@ -357,10 +497,7 @@ internal sealed class ShellForm : Form
         if (server is null) return _homeUrl;
 
         var separator = _homeUrl.Contains('?') ? '&' : '?';
-        return _homeUrl
-            + separator
-            + "__fw_host=" + server.Port
-            + "&__fw_token=" + server.Token;
+        return _homeUrl + separator + "__fw_host=" + server.Port;
     }
 
     /// <summary>
@@ -557,6 +694,27 @@ internal sealed class ShellForm : Form
         return "";
     }
 
+    /// <summary>
+    /// 判断一个 URL 是否属于本应用所服务的站点（含子站）。
+    ///
+    /// 用后缀匹配而不是 Contains/StartsWith：后者会把
+    /// facesworld.gn0.cc.evil.com 这种"形似域名"误判成站内，
+    /// 而这里正是决定"留在应用内还是交给系统"的地方 —— 判错的代价
+    /// 是把攻击者页面当成站内页面留在 WebView 里。
+    /// </summary>
+    private bool IsSiteUrl(string? url)
+    {
+        if (string.IsNullOrEmpty(url)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+
+        var siteHost = new Uri(_homeUrl).Host;
+        var host = uri.Host;
+
+        return host.Equals(siteHost, StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith("." + siteHost, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>拼出子站地址。用主站 host 推导，不额外硬编码域名。</summary>
     private string SubUrl(string prefix)
     {
@@ -585,9 +743,11 @@ internal sealed class ShellForm : Form
     /// <summary>
     /// 在维基视图里导航。
     ///
-    /// 必须补上 __fw_host 与 __fw_token —— 少了它们，新页面既加载不到
-    /// 资源包，也访问不了本地服务（令牌校验会 403）。
-    /// 这是"站内跳转后仍然认得应用"的关键。
+    /// 只补 __fw_host=<端口>。令牌不进 URL —— 它由
+    /// AddScriptToExecuteOnDocumentCreatedAsync 注入 sessionStorage，
+    /// 每次文档创建都会重新注入，站内跳转后依然可用。
+    ///
+    /// 这是"站内跳转后仍然认得应用"的关键，且不把凭据写进历史记录。
     /// </summary>
     private void NavigateWiki(string url)
     {
@@ -598,7 +758,7 @@ internal sealed class ShellForm : Form
         if (server is not null)
         {
             var sep = url.Contains('?') ? '&' : '?';
-            url = url + sep + "__fw_host=" + server.Port + "&__fw_token=" + server.Token;
+            url = url + sep + "__fw_host=" + server.Port;
         }
 
         core.Navigate(url);
@@ -1705,11 +1865,49 @@ internal sealed class ShellForm : Form
 
             ConfigureWebView(_webWiki, isEditor: false);
 
-            // 下载拦截：从下载中心下的资源包直接落到 resourcepacks，
+            // 把访问令牌注入到站点页面的 sessionStorage，而不是拼进 URL。
+            //
+            // 为什么不能拼 URL：URL 会进 WebView2 的浏览历史库、可能进
+            // Referer 头、也会出现在任何"复制链接"操作里。令牌是"这个请求
+            // 来自应用内部"的唯一凭据，泄露出去等于让本机任何程序都能借
+            // 代理以登录用户身份操作。
+            //
+            // 站点的 js/host-detect.js 会先看 URL 参数、再看 sessionStorage
+            // （键名 fw:hostToken）。所以这里注入 sessionStorage 之后，
+            // URL 里就完全不需要令牌了。
+            //
+            // AddScriptToExecuteOnDocumentCreatedAsync 在每个文档创建时执行，
+            // 早于页面任何脚本，所以 host-detect.js 读得到。
+            if (_webWiki.CoreWebView2 is { } bootCore && _server is { } bootServer)
+            {
+                var port = bootServer.Port;
+                var token = bootServer.Token;
+
+                var bootstrap =
+                    "(function(){try{"
+                    + "sessionStorage.setItem('fw:hostPort','" + port + "');"
+                    + "sessionStorage.setItem('fw:hostToken','" + token + "');"
+                    + "}catch(e){}})();";
+
+                await bootCore.AddScriptToExecuteOnDocumentCreatedAsync(bootstrap);
+            }
+
+            // 下载拦截：把从站点下的资源包直接落到 resourcepacks，
             // 用户点一下就能用，不用自己找下载文件夹再挪过来。
+            //
+            // 但"落进去"等于"下次启动会执行包里的代码"，所以：
+            //   · 只接管本站来源（站外 zip 交给浏览器按正常方式下载）
+            //   · 落盘前要用户明确确认
+            // 详情见 PackDownloads 文件头的说明。
             if (_webWiki.CoreWebView2 is { } wikiCore)
             {
-                PackDownloads.Attach(wikiCore, _packs, OnPacksChanged);
+                PackDownloads.Attach(
+                    wikiCore,
+                    _packs,
+                    OnPacksChanged,
+                    new Uri(_homeUrl).Host,
+                    ConfirmInstallPack
+                );
             }
 
             _webWiki.Source = new Uri(WikiUrlWithHost());
@@ -1784,11 +1982,28 @@ internal sealed class ShellForm : Form
             };
         }
 
-        // 令牌走 URL 参数：编辑器页面读出来存进 sessionStorage，
+        // 令牌注入 sessionStorage，而不是拼在 URL 里。
+        //
+        // 编辑器的 api.js 会从 sessionStorage 的 fw:editorToken 读令牌，
         // 之后所有 fetch 带请求头、所有 <link>/<script> 带查询参数。
-        web.Source = new Uri(
-            $"http://127.0.0.1:{server.Port}/__editor/?__fw_token={server.Token}"
-        );
+        //
+        // 为什么不再用 URL 参数（原先是 ?__fw_token=…）：
+        //   · URL 会进 WebView2 的浏览历史库
+        //   · 页面里的相对资源、跳转可能把它带到 Referer
+        //   · 令牌是访问本地服务的唯一凭据，不该出现在这些地方
+        //
+        // 注入发生在文档创建时，早于页面脚本，所以 api.js 一定读得到。
+        if (web.CoreWebView2 is { } bootCore)
+        {
+            var bootstrap =
+                "(function(){try{"
+                + "sessionStorage.setItem('fw:editorToken','" + server.Token + "');"
+                + "}catch(e){}})();";
+
+            await bootCore.AddScriptToExecuteOnDocumentCreatedAsync(bootstrap);
+        }
+
+        web.Source = new Uri($"http://127.0.0.1:{server.Port}/__editor/");
     }
 
     private void ConfigureWebView(WebView2 web, bool isEditor)
@@ -1859,10 +2074,29 @@ internal sealed class ShellForm : Form
             };
         }
 
-        // 站外链接交给系统浏览器，站内照常在本窗口打开。
+        // 新窗口请求：站内链接在本窗口打开，站外交给系统浏览器。
+        //
+        // 这里曾经无条件 OpenExternal —— 注释写着"站内照常在本窗口打开"，
+        // 代码却把每一个新窗口请求（包括站内链接的 target="_blank"）都
+        // 推给了系统浏览器，用户点一个站内链接就被弹出应用。
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
+
+            // 站内：让当前 WebView 自己导航过去，留在应用里
+            if (IsSiteUrl(e.Uri))
+            {
+                try
+                {
+                    core.Navigate(e.Uri);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("站内新窗口导航失败", ex);
+                }
+                return;
+            }
+
             OpenExternal(e.Uri);
         };
 
@@ -2111,8 +2345,38 @@ internal sealed class ShellForm : Form
     // 工具
     // ============================================================
 
+    /// <summary>
+    /// 交给系统 Shell 打开一个外部链接。
+    ///
+    /// 必须做 scheme 白名单。这个方法的输入来自远程网页
+    /// （NewWindowRequested 直接把 e.Uri 传进来），而 UseShellExecute
+    /// 会拿 URL 去问系统"谁来处理这个协议"：
+    ///
+    ///   file:///C:/Windows/...    → 用资源管理器/默认程序打开本地文件
+    ///   ms-settings:privacy       → 打开系统设置页
+    ///   ms-appinstaller:...       → 触发应用安装
+    ///   search-ms:...             → 打开资源管理器并执行搜索
+    ///
+    /// 也就是说，站点上一个 window.open('ms-settings:...') 就能让应用
+    /// 替它调起系统组件。这不是理论风险：Windows 上有一整类通过协议
+    /// 处理器做本地提权的已知手法。
+    ///
+    /// 只放行 http / https —— 站点的外链都是网页，没有别的需要。
+    /// </summary>
     private static void OpenExternal(string url)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            Log.Warn("拒绝打开无法解析的链接：" + url);
+            return;
+        }
+
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        {
+            Log.Warn("拒绝打开非 http(s) 协议：" + uri.Scheme + " — " + url);
+            return;
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });

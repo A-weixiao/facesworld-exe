@@ -71,8 +71,8 @@ export class PackService {
     for (const pack of usable) {
       const appCss = pack.app && Array.isArray(pack.app.css) ? pack.app.css : [];
       const appJs = pack.app && Array.isArray(pack.app.js) ? pack.app.js : [];
-      for (const rel of appCss) await this._insertStyle(pack.id, rel);
-      for (const rel of appJs) await this._insertScript(pack.id, rel);
+      for (const rel of appCss) await this._insertStyle(pack.id, rel, pack.rev);
+      for (const rel of appJs) await this._insertScript(pack.id, rel, pack.rev);
     }
 
     this._loaded = true;
@@ -84,7 +84,7 @@ export class PackService {
     }
   }
 
-  _packUrl(packId, rel) {
+  _packUrl(packId, rel, rev) {
     const segments = String(rel)
       .split('/')
       .map(function (s) {
@@ -92,13 +92,17 @@ export class PackService {
       })
       .join('/');
     // 带令牌：<link>/<script> 设不了请求头
-    return withToken('/__packs/' + encodeURIComponent(packId) + '/' + segments);
+    var url = withToken('/__packs/' + encodeURIComponent(packId) + '/' + segments);
+    // 带内容指纹：去重键就是完整 URL，内容一变 URL 必须跟着变，
+    // 否则改了包里的 CSS 再点「重载资源包」会被当成"已插过"而跳过。
+    if (rev) url += (url.indexOf('?') === -1 ? '?' : '&') + '__rev=' + encodeURIComponent(rev);
+    return url;
   }
 
-  _insertStyle(packId, rel) {
+  _insertStyle(packId, rel, rev) {
     const self = this;
     return new Promise(function (resolve) {
-      const href = self._packUrl(packId, rel);
+      const href = self._packUrl(packId, rel, rev);
       // 已插过就别重复插：包重载时会被再调一次
       if (document.querySelector('link[data-fw-pack="' + href + '"]')) {
         resolve(true);
@@ -119,10 +123,10 @@ export class PackService {
     });
   }
 
-  _insertScript(packId, rel) {
+  _insertScript(packId, rel, rev) {
     const self = this;
     return new Promise(function (resolve) {
-      const src = self._packUrl(packId, rel);
+      const src = self._packUrl(packId, rel, rev);
       if (document.querySelector('script[data-fw-pack="' + src + '"]')) {
         resolve(true);
         return;

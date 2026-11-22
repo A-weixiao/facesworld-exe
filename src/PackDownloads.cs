@@ -6,13 +6,25 @@
 //   文件夹、再手动挪到应用目录，是一道纯粹的人为障碍——尤其应用可能是
 //   绿色版，装在哪用户自己都未必记得。
 //
-// 规则：
+// ── 但这曾经是一个严重的安全问题 ──────────────────────────────
 //
-//   .zip 或 .fwpack  → 存进 resourcepacks/<文件名>，并自动重载包列表
-//   其他文件          → 交给 WebView2 默认行为（存到用户的下载目录）
+// 原实现只看扩展名：任何 .zip 下载都会被落进 resourcepacks，下载完成后
+// 立即 Reload() → 解压 → 把包里的 app.js 以 <script> 插进编辑器页面。
+// 而那个页面是 http://127.0.0.1:<port>，持有会话 Cookie 副本和本地令牌。
 //
-// 不弹"另存为"对话框：下载中心点一下就该完成，中间再让人选路径是多余的。
-// 文件名冲突时自动加序号，不覆盖已有包。
+// 于是链条是：网页上任意一个指向 .zip 的链接 → 用户点一下 → 本地代码执行
+// → 会话劫持。不需要用户做错任何事，也没有任何确认步骤。
+//
+// 现在加两道闸：
+//
+//   1. 来源限制：只接管来自本站（含子站）的下载。
+//      站外链接本来就是交给系统浏览器的，不该由应用代收。
+//
+//   2. 明确确认：即使在站内，也要用户点"安装"才落进 resourcepacks。
+//      默认按钮是"取消"——资源包会执行代码，这跟装软件是一个级别的事。
+//
+// 拒绝时只是不接管（e.Handled 保持 false），文件按浏览器的正常方式
+// 存到下载目录，用户仍然手动放进去 —— 但没有自动执行。
 
 using Microsoft.Web.WebView2.Core;
 
@@ -22,6 +34,22 @@ internal static class PackDownloads
 {
     /// <summary>被视为资源包的扩展名。.fwpack 是给将来自定义格式留的位。</summary>
     private static readonly string[] PackExtensions = { ".zip", ".fwpack" };
+
+    /// <summary>
+    /// 判断是否本站地址。只有本站的下载才可能被当成资源包接管。
+    ///
+    /// 用后缀匹配而不是 Contains：facesworld.gn0.cc.evil.com 这类
+    /// 形似域名必须判为站外。
+    /// </summary>
+    private static bool IsSiteUrl(string? url, string siteHost)
+    {
+        if (string.IsNullOrEmpty(url)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+
+        return uri.Host.Equals(siteHost, StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith("." + siteHost, StringComparison.OrdinalIgnoreCase);
+    }
 
     public static bool IsPackFile(string? pathOrUrl)
     {
@@ -42,9 +70,15 @@ internal static class PackDownloads
     /// <summary>
     /// 给下载操作挂上拦截。
     ///
-    /// 只有判定为资源包的下载才接管；其余完全不动，保持浏览器的正常行为。
+    /// siteHost / confirm 都由调用方注入，便于单独验证判定逻辑。
+    /// confirm 返回 false 表示用户拒绝：不接管，交给浏览器按默认方式下载。
     /// </summary>
-    public static void Attach(CoreWebView2 core, ResourcePackStore packs, Action onPacksChanged)
+    public static void Attach(
+        CoreWebView2 core,
+        ResourcePackStore packs,
+        Action onPacksChanged,
+        string siteHost,
+        Func<string, bool> confirm)
     {
         core.DownloadStarting += (_, e) =>
         {
@@ -63,11 +97,30 @@ internal static class PackDownloads
                 return;
             }
 
+            // 闸门一：只接管本站下载。
+            //
+            // 站外链接本应由系统浏览器处理（见 Program.OpenExternal），
+            // 走到这里说明是站内页面直接链了一个第三方 zip —— 那更不该
+            // 自动装进 resourcepacks。
+            if (!IsSiteUrl(uri, siteHost))
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[packs] 站外 zip，不自动安装：" + uri);
+                return;
+            }
+
+            // 闸门二：装包等于执行代码，必须用户点头。
+            var name = string.IsNullOrWhiteSpace(fileName) ? GuessName(uri) : fileName;
+            if (!confirm(name))
+            {
+                return;
+            }
+
             string target;
             try
             {
                 Directory.CreateDirectory(packs.PacksDir);
-                target = UniquePath(packs.PacksDir, string.IsNullOrWhiteSpace(fileName) ? GuessName(uri) : fileName);
+                target = UniquePath(packs.PacksDir, name);
             }
             catch (Exception)
             {
