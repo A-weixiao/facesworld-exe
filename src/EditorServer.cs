@@ -100,6 +100,21 @@ internal sealed class EditorServer : IDisposable
         if (handler is null) return;
 
         var uri = new Uri(_siteOrigin);
+
+        // 先清空再写入。
+        //
+        // 原先只有 Add、没有 Clear，而登出时调用方传进来的是一个**空集合** ——
+        // foreach 体一次都不执行，旧的 sid 原样留在容器里。于是：
+        //
+        //   · 用户点了登出，编辑器仍以旧身份转发 /api 请求
+        //   · 用户换成另一个账号登录，容器里可能同时留着两个会话 Cookie，
+        //     实际生效的是哪个取决于 Cookie 容器的匹配规则
+        //
+        // 这不是显示问题，是账号串号：写入操作会落到上一个账号名下。
+        //
+        // 清空后按新集合重建，语义变成"当前会话的快照"，与调用方的意图一致。
+        handler.CookieContainer = new CookieContainer();
+
         var added = 0;
 
         foreach (var (name, value) in cookies)
@@ -128,6 +143,20 @@ internal sealed class EditorServer : IDisposable
         }
 
         Log.Info("已同步 " + added + " 个会话 Cookie 给编辑器代理");
+    }
+
+    /// <summary>
+    /// 清空代理持有的会话 Cookie。登出时调用。
+    ///
+    /// 单独开一个方法而不是让调用方传空集合：传空集合在旧实现里是"什么都不做"，
+    /// 这个语义太容易写错。显式的方法名让"清空"变成能被看见的动作。
+    /// </summary>
+    public void ClearSessionCookies()
+    {
+        var handler = _httpHandler;
+        if (handler is null) return;
+        handler.CookieContainer = new CookieContainer();
+        Log.Info("已清空编辑器代理的会话 Cookie");
     }
 
     public EditorServer(string siteOrigin, ResourcePackStore packs)

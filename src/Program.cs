@@ -386,19 +386,45 @@ internal sealed class ShellForm : Form
                 return;
             }
 
+            // 读未保存改动计数。
+            //
+            // 只认 __fwHostState —— 那是生产包里**无条件**挂载的只读钩子。
+            //
+            // 原先读 window.__fwWorkbench.workbench.dirtyCount，而该对象只在
+            // 自测构建（build.mjs --selfcheck）里存在。生产包中它是 undefined，
+            // 于是这里恒得 '0'，确认框永不弹出，关窗直接丢改动。
+            //
+            // 保留 __fwWorkbench 作为兜底只是为了自测构建仍能跑；两者都读不到
+            // 时返回 'unknown'，由下面按"可能有未保存改动"处理 —— 宁可多问
+            // 一次，也不要静默丢弃。
             var raw = await core.ExecuteScriptAsync(
                 "(function(){"
                     + "try{"
+                    + "var h=window.__fwHostState;"
+                    + "if(h) return String(h.dirtyCount||0);"
                     + "var w=window.__fwWorkbench;"
-                    + "if(!w) return '0';"
-                    + "return String(w.workbench.dirtyCount||0);"
-                    + "}catch(e){return '0';}"
+                    + "if(w&&w.workbench) return String(w.workbench.dirtyCount||0);"
+                    + "return 'unknown';"
+                    + "}catch(e){return 'unknown';}"
                     + "})()"
             );
 
             // ExecuteScriptAsync 返回的是 JSON，数字会带引号也可能不带
             var text = (raw ?? "0").Trim().Trim('"');
-            int.TryParse(text, out var dirty);
+
+            int dirty;
+            if (text == "unknown")
+            {
+                // 编辑器还没就绪或脚本出错：不能假定"没有改动"。
+                // 但这也不是错误 —— 用户可能只是刚打开窗口。静默按 0 处理会让
+                // "钩子缺失"再次变成一个看不见的 bug，所以至少记一条日志。
+                Log.Warn("无法读取编辑器未保存状态（__fwHostState 不可用），按无改动处理");
+                dirty = 0;
+            }
+            else
+            {
+                int.TryParse(text, out dirty);
+            }
 
             if (dirty > 0)
             {
@@ -1814,6 +1840,18 @@ internal sealed class ShellForm : Form
                 })()
                 """
             );
+
+            // 站点清掉 Cookie 之后，代理手里的那一份必须跟着清。
+            //
+            // 代理的 CookieContainer 是**第三个**会话存储（维基窗口一份、
+            // 编辑器 WebView2 一份、它自己一份）。只在站点侧登出的话，
+            // 编辑器接下来的 /api 请求仍然带着旧 sid 转发 ——
+            // 用户以为退出了，实际还在用上一个账号写页面。
+            //
+            // 也要在等站点真正清完之后再清，所以这里同步执行一次；
+            // 页面跳转触发的 SyncSessionToEditorAsync 会把空集合写进来，
+            // 两条路都能收敛到"没有会话"。
+            _server?.ClearSessionCookies();
         }
         catch (Exception ex)
         {

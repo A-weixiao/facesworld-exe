@@ -173,10 +173,23 @@ export class CommandService {
       throw new Error('命令不存在：' + id);
     }
 
-    // 同一个命令重入：例如保存还没回来又按了一次 Ctrl+S。
+    // 同一个命令 + 同一组参数的重入：例如保存还没回来又按了一次 Ctrl+S。
     // 这里直接忽略重复调用，而不是排队——排队会让用户按下十次后连存十次。
-    if (this._running.has(id)) return undefined;
-    this._running.add(id);
+    //
+    // ⚠ 锁必须带上参数。
+    //
+    // 原先只按 id 加锁（this._running.has(id)），而 'workbench.action.files.save'
+    // 这个 id 与"保存哪个文件"无关。于是：
+    //   标签 A 的保存还没返回 → 切到标签 B → 按 Ctrl+S
+    //   → 命中锁 → 直接 return undefined，不抛错也不提示
+    //   → B 的修改被静默丢弃
+    //
+    // 用户完全看不出发生了什么，属于最难排查的一类数据丢失。
+    // 加上参数后，A 与 B 是两个不同的键，各自独立执行。
+    const lockKey = this._lockKey(id, args);
+
+    if (this._running.has(lockKey)) return undefined;
+    this._running.add(lockKey);
 
     for (const fn of this._onWillExecute) {
       try {
@@ -189,7 +202,7 @@ export class CommandService {
     try {
       return await cmd.handler(this._accessor, ...args);
     } finally {
-      this._running.delete(id);
+      this._running.delete(lockKey);
       for (const fn of this._onDidExecute) {
         try {
           fn({ commandId: id, args });
@@ -198,6 +211,36 @@ export class CommandService {
         }
       }
     }
+  }
+
+  /**
+   * 生成重入锁的键：命令 id + 参数指纹。
+   *
+   * 参数里可能有对象（例如历史版本的 rev 记录），用 JSON 序列化会因键序不同
+   * 得出不同的键 —— 那反而会把"同一个目标"判成两次。这里只取一层原始值，
+   * 对象按主要标识字段拼，够用于本项目全部命令。
+   */
+  _lockKey(id, args) {
+    if (!args || !args.length) return id;
+
+    const parts = args.map((a) => {
+      if (a === null || a === undefined) return '';
+      const t = typeof a;
+      if (t === 'string' || t === 'number' || t === 'boolean') return String(a);
+      if (t === 'object') {
+        // 优先用能区分目标的字段
+        if (a.path != null) return 'path:' + a.path;
+        if (a.sha != null) return 'sha:' + a.sha;
+        if (a.id != null) return 'id:' + a.id;
+      }
+      // 兜底：退化为按 id 加锁（宁可保守，也不要误判成两个目标）
+      return '';
+    });
+
+    // 所有参数都取不出区分特征时，保持原来的"按 id 加锁"语义
+    if (parts.every((p) => p === '')) return id;
+
+    return id + '|' + parts.join('|');
   }
 
   dispose() {

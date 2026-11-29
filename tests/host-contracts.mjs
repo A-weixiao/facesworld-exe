@@ -1,0 +1,163 @@
+// 三条"修了但没生效"的回归——这次断言数据流，不只断言代码里有某个字符串
+//
+//   1. dirty 钩子必须在生产构建里存在（宿主靠它判断关窗）
+//   2. 命令重入锁必须区分目标（否则切标签保存会静默丢弃）
+//   3. Cookie 容器必须能被清空（否则登出后仍以旧身份写入）
+//
+// 跑法：node tests/host-contracts.mjs
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXE = path.resolve(__dirname, '..');
+
+// ============================================================
+// 1. dirty 钩子在**生产**产物里存在
+// ============================================================
+//
+// 这是本轮最要紧的一条：上次"修好"了关窗确认，但钩子在生产包里不存在。
+// 静态看源码看不出来（源码里确实有），必须看 dist 产物。
+
+test('生产构建里 __fwHostState 存在且不在 dev 分支内', function () {
+  const distPath = path.join(EXE, 'editor', 'src', 'dist', 'app.js');
+  if (!fs.existsSync(distPath)) {
+    console.log('  （跳过：dist 未构建）');
+    return;
+  }
+
+  const dist = fs.readFileSync(distPath, 'utf8');
+
+  assert.ok(
+    dist.indexOf('__fwHostState') !== -1,
+    '生产产物里没有 __fwHostState —— 宿主读不到未保存状态，关窗会丢改动',
+  );
+
+  // 反证：dev 钩子不该出现在生产包里（否则说明构建参数错了）
+  assert.equal(
+    dist.indexOf('__fwWorkbench') !== -1,
+    false,
+    '生产产物里出现了 __fwWorkbench —— dev 钩子泄漏了',
+  );
+});
+
+test('宿主源码读的是 __fwHostState，不是 __fwWorkbench', function () {
+  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+
+  const m = src.match(/"var h=window\.__fwHostState;"[\s\S]{0,400}/);
+  assert.ok(m, 'C# 里没有读 __fwHostState');
+  assert.match(m[0], /__fwHostState/, '读的仍是旧钩子');
+});
+
+test('宿主对读不到状态有明确处理，不静默当 0', function () {
+  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+  assert.match(src, /unknown/, '没有 unknown 分支');
+  assert.match(src, /Log\.Warn\(.*未保存状态/, '读不到时没有记日志');
+});
+
+// ============================================================
+// 2. 命令重入锁区分目标
+// ============================================================
+
+test('executeCommand 的锁键包含参数', function () {
+  const src = fs.readFileSync(
+    path.join(EXE, 'editor', 'src', 'web', 'platform', 'commands.js'),
+    'utf8',
+  );
+
+  assert.match(src, /_lockKey\s*\(/, '没有 _lockKey 方法');
+  assert.match(src, /this\._running\.has\(lockKey\)/, '没有按 lockKey 判断');
+  assert.match(src, /this\._running\.add\(lockKey\)/, '没有按 lockKey 登记');
+  assert.match(src, /this\._running\.delete\(lockKey\)/, '没有按 lockKey 释放');
+
+  // 不能只按 id 加锁。要排除注释行 —— 说明历史原因时那句话会留着。
+  const codeLines = src
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('//') && !l.startsWith('*') && !l.startsWith('/*'));
+
+  const idOnly = codeLines.filter((l) => /_running\.(has|add|delete)\(id\)/.test(l));
+  assert.deepEqual(idOnly, [], '仍在只按 id 加锁：' + idOnly.join(' / '));
+});
+
+test('锁键能区分两个文件（行为验证，不是字符串匹配）', async function () {
+  // 直接跑真实的 CommandService，看两个不同目标的保存能否并发
+  const mod = await import('../editor/src/web/platform/commands.js');
+  const { CommandService } = mod;
+
+  let concurrentA = 0;
+  let concurrentB = 0;
+  let maxConcurrent = 0;
+  let active = 0;
+
+  const accessor = { get: () => null };
+  const svc = new CommandService(accessor);
+
+  svc.registerCommand('save', async (_a, path) => {
+    active++;
+    maxConcurrent = Math.max(maxConcurrent, active);
+    await new Promise((r) => setTimeout(r, 60));
+    active--;
+    if (path === '/a.html') concurrentA++;
+    if (path === '/b.html') concurrentB++;
+    return path;
+  });
+
+  // 同时保存两个不同文件：两个都该执行
+  const [ra, rb] = await Promise.all([
+    svc.executeCommand('save', '/a.html'),
+    svc.executeCommand('save', '/b.html'),
+  ]);
+
+  assert.equal(ra, '/a.html', 'A 的保存没执行（被锁吞了）');
+  assert.equal(rb, '/b.html', 'B 的保存没执行（被锁吞了） — 这就是静默丢改动');
+  assert.equal(maxConcurrent, 2, '两个文件的保存没有并行，说明锁没按目标区分');
+
+  // 同一文件重复调用：第二个应当被忽略（防连点）
+  active = 0;
+  const before = { a: concurrentA };
+  const [r1, r2] = await Promise.all([
+    svc.executeCommand('save', '/a.html'),
+    svc.executeCommand('save', '/a.html'),
+  ]);
+  assert.equal(r1, '/a.html', '第一次应当执行');
+  assert.equal(r2, undefined, '同一文件的第二次应当被锁忽略');
+  assert.equal(concurrentA, before.a + 1, '同一文件被执行了两次');
+});
+
+// ============================================================
+// 3. Cookie 可以被清空
+// ============================================================
+
+test('EditorServer 提供 ClearSessionCookies', function () {
+  const src = fs.readFileSync(path.join(EXE, 'src', 'EditorServer.cs'), 'utf8');
+
+  assert.match(
+    src,
+    /public void ClearSessionCookies\(\)/,
+    '没有 ClearSessionCookies —— 登出后代理仍带旧会话',
+  );
+
+  // SetSessionCookies 必须先清再写（否则空集合等于什么都不做）
+  const m = src.match(/public void SetSessionCookies[\s\S]*?\n    \}/);
+  assert.ok(m, '找不到 SetSessionCookies');
+  assert.match(
+    m[0],
+    /CookieContainer = new CookieContainer\(\)/,
+    'SetSessionCookies 没有先清空 —— 传空集合时旧 Cookie 会留下',
+  );
+});
+
+test('登出路径调用了 ClearSessionCookies', function () {
+  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+  const m = src.match(/private async Task SiteLogoutAsync[\s\S]*?\n    \}/);
+  assert.ok(m, '找不到 SiteLogoutAsync');
+  assert.match(
+    m[0],
+    /ClearSessionCookies\(\)/,
+    '登出时没有清代理的 Cookie —— 用户以为登出了，实际仍用旧账号写页面',
+  );
+});

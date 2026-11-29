@@ -508,6 +508,37 @@ export async function startWorkbench() {
     }
   });
 
+  // 宿主读取用的只读状态钩子。
+  //
+  // **必须无条件挂载**，不能放进下面的 __FW_DEV_HOOKS__ 分支里。
+  //
+  // 原先 C# 宿主（Program.cs 的 OnFormClosing）读
+  // window.__fwWorkbench.workbench.dirtyCount 来判断"关窗前有没有未保存改动"，
+  // 而这个对象只在自测构建（--selfcheck）里存在。生产包里：
+  //
+  //   src/dist/app.js 里 "__fwWorkbench" 命中 0
+  //
+  // 于是宿主读一个永远不存在的变量 → dirtyCount 恒为 0 → 确认框永不出现
+  // → 关窗直接丢未保存内容。上一次"修复关窗提示"修在了拿不到数据上。
+  //
+  // 这里只暴露最小面：一个只读的 getter。不暴露 services / commands，
+  // 那属于自测句柄的范畴。
+  Object.defineProperty(window, '__fwHostState', {
+    value: Object.freeze({
+      get dirtyCount() {
+        return workbench.dirtyCount;
+      },
+      get tabCount() {
+        return workbench.tabs.length;
+      },
+      get activePath() {
+        return workbench.activePath;
+      },
+    }),
+    writable: false,
+    configurable: false,
+  });
+
   // 自测句柄：只在非生产构建里挂出去
   if (typeof __FW_DEV_HOOKS__ !== 'undefined' && __FW_DEV_HOOKS__) {
     window.__editorTest = editor;
