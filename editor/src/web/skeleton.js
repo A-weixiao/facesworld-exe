@@ -18,13 +18,20 @@ export const STYLE_START = '<!-- STYLE_START -->';
 export const STYLE_END = '<!-- STYLE_END -->';
 export const EDIT_START = '<!-- EDIT_START -->';
 export const EDIT_END = '<!-- EDIT_END -->';
+// 第三个区段。服务端 page-content.js 早已实现（hasScript / body.script），
+// 客户端此前只认两个 —— 带 SCRIPT 标记的文件会被判成"无区段"，
+// 走整篇覆盖，而服务端看到有标记会直接 400，用户完全不知道为什么存不上。
+export const SCRIPT_START = '<!-- SCRIPT_START -->';
+export const SCRIPT_END = '<!-- SCRIPT_END -->';
 
-/** 四个标记的正则，容忍内部空格差异（历史数据里有不同写法） */
+/** 标记的正则，容忍内部空格差异（历史数据里有不同写法） */
 const MARKER_RES = {
   styleStart: /^<!--\s*STYLE_START\s*-->$/,
   styleEnd: /^<!--\s*STYLE_END\s*-->$/,
   editStart: /^<!--\s*EDIT_START\s*-->$/,
   editEnd: /^<!--\s*EDIT_END\s*-->$/,
+  scriptStart: /^<!--\s*SCRIPT_START\s*-->$/,
+  scriptEnd: /^<!--\s*SCRIPT_END\s*-->$/,
 };
 
 /**
@@ -56,7 +63,14 @@ export function isLockedLine(text) {
 export function analyze(text) {
   const lines = String(text == null ? '' : text).split('\n');
   const lockedLines = new Set();
-  const found = { styleStart: -1, styleEnd: -1, editStart: -1, editEnd: -1 };
+  const found = {
+    styleStart: -1,
+    styleEnd: -1,
+    editStart: -1,
+    editEnd: -1,
+    scriptStart: -1,
+    scriptEnd: -1,
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
@@ -69,18 +83,25 @@ export function analyze(text) {
     }
   }
 
-  const style = found.styleStart >= 0 && found.styleEnd > found.styleStart
-    ? [found.styleStart, found.styleEnd]
-    : null;
-  const edit = found.editStart >= 0 && found.editEnd > found.editStart
-    ? [found.editStart, found.editEnd]
-    : null;
+  const style =
+    found.styleStart >= 0 && found.styleEnd > found.styleStart
+      ? [found.styleStart, found.styleEnd]
+      : null;
+  const edit =
+    found.editStart >= 0 && found.editEnd > found.editStart
+      ? [found.editStart, found.editEnd]
+      : null;
+  const script =
+    found.scriptStart >= 0 && found.scriptEnd > found.scriptStart
+      ? [found.scriptStart, found.scriptEnd]
+      : null;
 
   return {
     lockedLines: lockedLines,
-    markers: { style: style, edit: edit },
+    markers: { style: style, edit: edit, script: script },
     hasStyle: style !== null,
     hasEdit: edit !== null,
+    hasScript: script !== null,
     lineCount: lines.length,
   };
 }
@@ -110,19 +131,36 @@ export function extractEdit(text) {
   return extractBetween(String(text).split('\n'), a.markers.edit);
 }
 
+/** 提取 SCRIPT 区段；没有标记返回 null */
+export function extractScript(text) {
+  const a = analyze(text);
+  return extractBetween(String(text).split('\n'), a.markers.script);
+}
+
 /**
  * 生成保存用的载荷。
  *
  * 优先只提交区段——这是服务端唯一接受的、带骨架文件的安全写法。
- * 只有当文件根本没有这两个标记（例如从外部导入的裸 HTML）时，才退回
+ * 只有当文件根本没有这三个标记（例如从外部导入的裸 HTML）时，才退回
  * 整篇提交，那种文件本来就没有骨架可丢。
+ *
+ * ⚠ 三个区段必须都认。
+ *
+ * 服务端 page-content.js 的 hasScript 分支会真正写入 script 区段，并且在
+ * 文件有 SCRIPT 标记时要求 body.script —— 客户端若只发 style/editable，
+ * 服务端会回 400「文件缺少 SCRIPT_START / SCRIPT_END 标记」。
+ *
+ * 更糟的是反向情形：一个**只有** SCRIPT 标记的文件，客户端会认为它
+ * "没有任何区段"，于是走整篇覆盖；而服务端看到文件里有标记，走的是
+ * 局部合并分支 —— 两边对同一个文件的理解正好相反，用户只会拿到一个
+ * 说不清原因的 400。
  *
  * 返回 { payload, mode } 或抛出带中文说明的错误。
  */
 export function buildSavePayload(path, text) {
   const info = analyze(text);
 
-  if (!info.hasStyle && !info.hasEdit) {
+  if (!info.hasStyle && !info.hasEdit && !info.hasScript) {
     if (!String(text).trim()) {
       throw new Error('内容为空，拒绝保存');
     }
@@ -143,7 +181,14 @@ export function buildSavePayload(path, text) {
     payload.editable = edit;
   }
 
-  return { mode: info.hasStyle && info.hasEdit ? 'both' : 'single', payload: payload };
+  if (info.hasScript) {
+    const script = extractScript(text);
+    if (script === null) throw new Error('SCRIPT 区段解析失败');
+    payload.script = script;
+  }
+
+  const count = [info.hasStyle, info.hasEdit, info.hasScript].filter(Boolean).length;
+  return { mode: count === 3 ? 'all' : count === 1 ? 'single' : 'multi', payload: payload };
 }
 
 /**
