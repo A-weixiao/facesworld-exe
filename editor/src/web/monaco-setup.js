@@ -34,7 +34,7 @@ import * as cssFeatures from 'monaco-editor/editor/editor.main.js';
 const htmlLangDefaults = htmlFeatures.html ? htmlFeatures.html.htmlDefaults : null;
 const cssLangDefaults = cssFeatures.css ? cssFeatures.css.cssDefaults : null;
 
-import { isLockedLine, lockedRanges } from './skeleton.js';
+import { analyze, isLockedLine, lockedRanges } from './skeleton.js';
 
 // ============================================================
 // Worker 配置
@@ -619,12 +619,192 @@ export function createEditor(container, options) {
       }
     },
 
+    /**
+     * 在光标处插入一段文本（组件库用）。
+     *
+     * 三个细节：
+     *
+     * 1. 用 executeEdits 而不是 model.setValue —— 前者是一次可撤销的编辑，
+     *    用户按 Ctrl+Z 能撤回；后者会把整篇内容当成一次全量替换。
+     *
+     * 2. 插入后光标位置。优先按 options.anchor 定位：在插入的文本里找到
+     *    这段占位文字（如「章节标题」），选中它。用户接着打字就把它替换掉，
+     *    不用先选中再打 —— 这是组件库唯一值得做的"贴心"。
+     *
+     *    没有 anchor（或找不到）时退回 options.cursor：
+     *      'inside' 停在第一个开标签之后（<h2>|章节标题</h2>）
+     *      'after'  停在片段末尾（分隔线、表情这类不需要填内容的）
+     *
+     * 3. 骨架行（<!-- EDIT_START --> 那几行）不能碰。落在锁定行上的插入会被
+     *    第二道防线整篇回滚 —— 用户看到的是"点了没反应"。所以这里提前挪到
+     *    可编辑区段内部，宁可插在区段边缘，也不要静默失败或插进会被丢弃的区域。
+     *
+     * 返回插入是否成功。只读文件、没有活动模型、没有可编辑区段时返回 false。
+     */
+    insert: function (text, options) {
+      const opt = options || {};
+      if (!current || !current.model) return false;
+      if (current.kind === 'readonly') return false;
+
+      const value = String(text == null ? '' : text);
+      if (!value) return false;
+
+      const range = insertRangeFor(editor);
+      if (!range) return false;
+
+      // 插入点若落在锁定行上，挪到可编辑区段内部（见 safeInsertRange）。
+      // 拿不到安全位置说明这个文件没有区段标记，插进去也存不下来，直接失败。
+      const safe = safeInsertRange(current.model, range);
+      if (!safe) return false;
+
+      editor.pushUndoStop();
+      editor.executeEdits('insert-component', [
+        { range: safe.range, text: (safe.prefix || '') + value, forceMoveMarkers: true },
+      ]);
+      editor.pushUndoStop();
+
+      placeCaretAfterInsert(current.model, editor, safe, value, opt);
+
+      editor.focus();
+      return true;
+    },
+
     layout: function () {
       editor.layout();
     },
   };
 
   return handle;
+}
+
+/**
+ * 取插入位置：有选区就替换选区，没有就插在光标处。
+ *
+ * 返回 Monaco 的 Range。没有活动光标时返回 null（由调用方判失败）。
+ */
+function insertRangeFor(editor) {
+  const sel = editor.getSelection();
+  if (sel) return sel;
+  const pos = editor.getPosition();
+  if (!pos) return null;
+  return new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column);
+}
+
+/**
+ * 把插入范围挪到锁定行之外，**并且落在可编辑区段里面**。
+ *
+ * 锁定行（<!DOCTYPE>、<html>、四个标记行）被改一下就会触发整篇回滚。
+ * 用户把光标放在 <!-- EDIT_START --> 行上再点组件是很自然的动作，
+ * 直接失败会显得"按钮坏了"。
+ *
+ * 但只是"挪到锁定行之后"还不够 —— 如果光标停在 <!-- EDIT_END --> 上，
+ * 挪到该行之后就把内容插到了区段外面。那块内容保存时会被丢掉（保存只提交
+ * style / editable 两个区段），用户会以为插进去了、实际上什么都没存下来。
+ * 这比直接失败更糟，所以必须挪到区段**内部**。
+ *
+ * 规则（s / e 是 EDIT 区段两个标记的 1 基行号）：
+ *
+ *   光标在 s 行或 s 行之前  → 插在 s 行末尾之后（区段顶部）
+ *   光标在 e 行或 e 行之后  → 插在 e-1 行末尾之后（区段底部）
+ *
+ * 两种情况都用"在行尾追加一个换行"的方式，锁定行本身一个字符不变。
+ * 没有 EDIT 区段时退回 STYLE 区段；两个都没有就放弃（返回 null）。
+ *
+ * 返回 { range, prefix }；无法安全插入时返回 null。
+ */
+function safeInsertRange(model, range) {
+  const startLine = range.startLineNumber;
+  const endLine = Math.min(range.endLineNumber, model.getLineCount());
+
+  // 逐行检查是否碰到锁定行。锁定判定复用 skeleton.js，避免两套规则走偏。
+  let hit = false;
+  for (let line = startLine; line <= endLine; line++) {
+    if (isLockedLine(model.getLineContent(line))) {
+      hit = true;
+      break;
+    }
+  }
+  if (!hit) return { range: range, prefix: '' };
+
+  // 找可编辑区段（1 基行号）。analyze 给的是 0 基，这里 +1 换算。
+  const info = analyze(model.getValue());
+  const pair = info.markers.edit || info.markers.style;
+  if (!pair) return null; // 没有区段标记，任何插入都可能被丢弃
+
+  const s = pair[0] + 1;
+  const e = pair[1] + 1;
+
+  // 区段内一个位置都没有（s 与 e 相邻）时，只能贴着起始标记插
+  if (e - s < 2) {
+    const col = model.getLineMaxColumn(s);
+    return { range: new monaco.Range(s, col, s, col), prefix: '\n' };
+  }
+
+  // 选中了别处的内容：把范围收进区段内，保留"替换"的意图
+  const isSelection = !(startLine === endLine && range.startColumn === range.endColumn);
+  if (isSelection) {
+    const fromLine = Math.max(startLine, s + 1);
+    const toLine = Math.min(endLine, e - 1);
+    if (toLine >= fromLine) {
+      return {
+        range: new monaco.Range(
+          fromLine,
+          1,
+          toLine,
+          model.getLineMaxColumn(toLine),
+        ),
+        prefix: '',
+      };
+    }
+    // 收不进来（选区整段在区段外）→ 退化成插入
+  }
+
+  const anchorLine = startLine <= s ? s : e - 1;
+  const col = model.getLineMaxColumn(anchorLine);
+  return { range: new monaco.Range(anchorLine, col, anchorLine, col), prefix: '\n' };
+}
+
+/**
+ * 插入完成后决定光标/选区落点。
+ *
+ * 优先级：
+ *   1. anchor 命中 → 选中那段占位文字（用户直接打字即替换）
+ *   2. cursor === 'after' → 光标在插入内容之后
+ *   3. 其余（'inside'）→ 光标在第一个开标签之后
+ *
+ * safe.range 是插入的起点，safe.prefix 是可能补在前面的换行 —— 两者相加
+ * 才是片段文本在 model 里的真实起始偏移；再叠加片段内部的相对位置，
+ * 就得到锚点/末尾的绝对位置。
+ */
+function placeCaretAfterInsert(model, editor, safe, value, opt) {
+  const offset = model.getOffsetAt(safe.range.getStartPosition()) + (safe.prefix || '').length;
+  const valueEnd = offset + value.length;
+
+  if (opt.anchor) {
+    const rel = value.indexOf(opt.anchor);
+    if (rel !== -1) {
+      const from = model.getPositionAt(offset + rel);
+      const to = model.getPositionAt(offset + rel + opt.anchor.length);
+      editor.setPosition(from);
+      editor.setSelection(new monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column));
+      editor.revealRangeInCenterIfOutsideViewport(
+        new monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column),
+      );
+      return;
+    }
+  }
+
+  let pos;
+  if (opt.cursor === 'after') {
+    pos = model.getPositionAt(valueEnd);
+  } else {
+    const openTag = /^<[a-zA-Z][a-zA-Z0-9-]*(?:"[^"]*"|'[^']*'|[^>"'])*>/.exec(value);
+    const relOffset = openTag ? openTag[0].length : 0;
+    pos = model.getPositionAt(offset + relOffset);
+  }
+
+  editor.setPosition(pos);
+  editor.revealPositionInCenterIfOutsideViewport(pos);
 }
 
 export { monaco };

@@ -29,6 +29,7 @@ import { ICommandService } from '../platform/commands.js';
  */
 export const ACTIVITY_ITEMS = [
   { view: 'files', icon: '▤', title: '资源管理器（Ctrl+O）' },
+  { view: 'components', icon: '◧', title: '组件库（Ctrl+Alt+C）' },
   { view: 'history', icon: '◷', title: '历史版本' },
   { view: 'packs', icon: '◈', title: '资源包' },
   { action: 'newDraft', icon: '＋', title: '新建草稿' },

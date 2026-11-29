@@ -51,7 +51,7 @@ facesworld-exe/
 ├── editor/                     ★ 编辑器前端（独立构建）
 │   ├── build.mjs               构建脚本（esbuild）
 │   ├── package.json
-│   ├── run-selfcheck.mjs       编辑器离线自测（44 项）
+│   ├── run-selfcheck.mjs       编辑器离线自测（57 项）
 │   ├── check-worker-rpc.mjs    Monaco Worker 自测
 │   ├── check-lock-scope.mjs    骨架锁定边界用例
 │   ├── check-undo.mjs          拦截后的撤销行为
@@ -137,9 +137,34 @@ core/       基础设施      事件、可释放对象、依赖注入容器
 | `Ctrl+W` | 关闭当前标签 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签 |
 | `Ctrl+O` | 资源管理器 |
+| `Ctrl+Alt+C` | 组件库 |
 | `Ctrl+P` | 预览当前页面 |
 | `Ctrl+Shift+T` | 临时切换深浅色（仅本次会话） |
 | `Shift+Alt+F` | 格式化文档 |
+
+### 组件库
+
+左侧活动栏第四个图标（`Ctrl+Alt+C`）打开组件库：二十九个可直接插入正文的
+HTML 片段，按「文本 / 结构 / 引用与强调 / 媒体 / 评级卡 / 代码」分组，
+顶部的筛选框按名称过滤。
+
+点一条，片段插到光标处，**片段里的占位文字会被选中**——直接打字就替换掉它，
+不用先删除再输入。分隔线、内联表情这类没有占位内容的东西，光标落在片段之后。
+
+三件事值得说明：
+
+- **数据在 `workbench/components.js`**，视图只负责按 `group` 渲染。加组件
+  改那一个文件，不碰界面代码。
+- **片段里的类都是 `css/common.css` 里真实存在的**。站点用类名驱动样式，
+  写错一个类名插进去就是一段没样式的裸文字。比如章节标题是 `<h2>`
+  （`.region-content h2`），不是早期那个已经被删掉的 `.h3-title`。
+- **只读标签里列表仍然显示，只是点不动**。整片空白会让人以为"组件库坏了"。
+
+插入走的是 `editor.insert()`，它做两件兜底：
+
+1. 用 `executeEdits` 而不是 `setValue`，所以 `Ctrl+Z` 能撤回
+2. 光标若停在骨架行（`<!-- EDIT_START -->` 那类）上，插入点自动挪到该行之后
+   ——否则第二道锁行防线会整篇回滚，用户看到的是"点了没反应"
 
 ### 页面骨架与区段
 
@@ -482,9 +507,9 @@ cd E:\GitHub\facesworld-exe\editor
 
 npm run test          # 核心五套
 
-npm run test:editor   # 编辑器本体（44 项）：UI、骨架锁行、区段保存、历史、
+npm run test:editor   # 编辑器本体（57 项）：UI、骨架锁行、区段保存、历史、
                       #   主题、命令面板、命令/快捷键注册表、事件驱动的状态同步、
-                      #   认证是否已复用站点
+                      #   认证是否已复用站点、组件库（分组/插入/只读/撤销）
 npm run test:workers  # Monaco Worker（5 项）：格式化、语言服务
 npm run test:landing  # 站点落地页（10 项）
 npm run test:site     # 站点导流改动（7 项）

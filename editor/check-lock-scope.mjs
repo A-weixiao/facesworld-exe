@@ -193,6 +193,123 @@ server.listen(0, '127.0.0.1', async function () {
   });
   check('四个标记仍然完整', stillIntact.style && stillIntact.edit, JSON.stringify(stillIntact));
 
+  // ============================================================
+  // 组件库插入：光标停在锁定行上时不能静默失败，也不能插到区段外
+  // ============================================================
+  //
+  // 这一组的由来：直接"挪到锁定行之后"看似安全，但光标停在 EDIT_END 上时
+  // 内容会落到区段外面 —— 保存只提交 style/editable 两段，那块内容会被
+  // 悄悄丢掉。用户以为插进去了，其实什么都没存下来。
+  //
+  // 所以断言不能只看"内容变了"，要看"变在区段里面"。
+
+  const insertAtMarker = async function (marker, componentId) {
+    return await page.evaluate(
+      async function (args) {
+        const ed = window.__editorTest;
+        const model = ed.editor.getModel();
+
+        let target = -1;
+        for (let i = 1; i <= model.getLineCount(); i++) {
+          if (model.getLineContent(i).indexOf(args.marker) !== -1) {
+            target = i;
+            break;
+          }
+        }
+        if (target < 0) return { error: 'marker not found: ' + args.marker };
+
+        // 光标放在标记行行首 —— 最坏情况
+        ed.editor.setPosition({ lineNumber: target, column: 1 });
+        ed.editor.focus();
+        await new Promise(function (r) {
+          setTimeout(r, 100);
+        });
+
+        const before = model.getValue();
+        const ok = ed.insert('<div class="marker-probe-' + args.tag + '"></div>\n', {
+          cursor: 'after',
+        });
+        await new Promise(function (r) {
+          setTimeout(r, 400);
+        });
+
+        const after = model.getValue();
+
+        // 区段内 / 区段外各是什么
+        const lines = after.split('\n');
+        let s = -1;
+        let e = -1;
+        for (let i = 0; i < lines.length; i++) {
+          if (/<!--\s*EDIT_START\s*-->/.test(lines[i])) s = i;
+          if (/<!--\s*EDIT_END\s*-->/.test(lines[i])) e = i;
+        }
+        const inside = lines.slice(s + 1, e).join('\n');
+        const probe = 'marker-probe-' + args.tag;
+
+        return {
+          ok: ok,
+          changed: after !== before,
+          inserted: after.indexOf(probe) !== -1,
+          insideRegion: inside.indexOf(probe) !== -1,
+          markersIntact:
+            /<!--\s*EDIT_START\s*-->/.test(after) && /<!--\s*EDIT_END\s*-->/.test(after),
+        };
+      },
+      { marker: marker, tag: componentId },
+    );
+  };
+
+  const atStart = await insertAtMarker('<!-- EDIT_START -->', 'at-start');
+  check(
+    '光标在 EDIT_START 上插入：落在区段内',
+    atStart.ok && atStart.changed && atStart.insideRegion && atStart.markersIntact,
+    JSON.stringify(atStart),
+  );
+
+  const atEnd = await insertAtMarker('<!-- EDIT_END -->', 'at-end');
+  check(
+    '光标在 EDIT_END 上插入：落在区段内（不插到区段外）',
+    atEnd.ok && atEnd.changed && atEnd.insideRegion && atEnd.markersIntact,
+    JSON.stringify(atEnd),
+  );
+
+  // 正向：区段内正常位置插入，光标按 anchor 落位
+  const insideOk = await page.evaluate(async function () {
+    const ed = window.__editorTest;
+    const model = ed.editor.getModel();
+    let insideLine = -1;
+    for (let i = 1; i <= model.getLineCount(); i++) {
+      if (/marker-probe-at-start|正文/.test(model.getLineContent(i))) {
+        insideLine = i;
+        break;
+      }
+    }
+    if (insideLine < 0) return { error: 'no inside line' };
+
+    ed.editor.setPosition({ lineNumber: insideLine, column: 1 });
+    ed.editor.focus();
+    await new Promise(function (r) {
+      setTimeout(r, 100);
+    });
+
+    const ok = ed.insert('<h2>章节标题</h2>\n', { cursor: 'inside', anchor: '章节标题' });
+    await new Promise(function (r) {
+      setTimeout(r, 300);
+    });
+
+    const sel = ed.editor.getSelection();
+    return {
+      ok: ok,
+      selected: model.getValueInRange(sel),
+      hasTag: model.getValue().indexOf('<h2>章节标题</h2>') !== -1,
+    };
+  });
+  check(
+    '区段内插入：选中占位文字',
+    insideOk.ok && insideOk.hasTag && insideOk.selected === '章节标题',
+    JSON.stringify(insideOk),
+  );
+
   await browser.close();
   server.close();
 

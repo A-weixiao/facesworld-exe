@@ -663,7 +663,212 @@ async function run() {
     !fs.existsSync(path.join(__dirname, 'src', 'web', 'workbench', 'auth-view.js')),
   );
 
-  console.log('\n[13] 主题切换');
+  console.log('\n[13] 组件库');
+
+  // 组件库补的是 VS Code 插件里那个 openComponentLibrary 的功能缺口。
+  // 要验四件事：侧栏能切过去、组件按组列出、点击能真的插进编辑器、
+  // 只读标签里插不进去（但列表仍然可见）。
+  {
+    // 前面的步骤可能停在只读的历史标签上，这里显式切回可编辑的草稿。
+    // 断言不该依赖上一步留下的状态——那是最难查的一类测试脆弱性。
+    await page.evaluate(function () {
+      const st = window.__fwState;
+      const draft = st.tabs.find(function (t) {
+        return t.path.indexOf('test-draft') !== -1 && !t.virtual;
+      });
+      if (draft) window.__fwWorkbench.commands.executeCommand('workbench.action.activateTab', draft.path);
+    });
+    await page.waitForTimeout(500);
+
+    // 把光标放到 EDIT 区段第一行的行首，让插入位置可预测。
+    // 不去找「原始正文」这个字符串——前面的步骤已经改过那一行，
+    // 拿内容做定位会让这条断言跟着上一步的实现细节碎。
+    const caretPlaced = await page.evaluate(function () {
+      const ed = window.__editorTest;
+      if (!ed) return false;
+      const model = ed.editor.getModel();
+      for (let i = 1; i <= model.getLineCount(); i++) {
+        if (/^\s*<!--\s*EDIT_START\s*-->\s*$/.test(model.getLineContent(i))) {
+          const line = Math.min(i + 1, model.getLineCount());
+          ed.editor.setPosition({ lineNumber: line, column: 1 });
+          ed.editor.focus();
+          return true;
+        }
+      }
+      return false;
+    });
+    check('组件库测试前已定位插入点', caretPlaced);
+
+    await page.locator('.actbar-btn[data-view="components"]').click();
+    await page.waitForTimeout(400);
+
+    const compView = await page.evaluate(function () {
+      return {
+        rows: document.querySelectorAll('.comp-row').length,
+        groups: Array.from(document.querySelectorAll('.side-head-title')).map(function (n) {
+          return n.textContent;
+        }),
+        title: (document.getElementById('sidebarTitle') || {}).textContent || '',
+        disabled: document.querySelectorAll('.comp-row:disabled').length,
+        hasH2: !!document.querySelector('.comp-row[data-component="h2"]'),
+        hasRating: !!document.querySelector('.comp-row[data-component="rating-region"]'),
+      };
+    });
+
+    check('组件库视图可切换', compView.title === '组件库', compView.title);
+    check('组件按组列出', compView.rows >= 20, compView.rows + ' 个组件');
+    check('分组标题正常', compView.groups.length >= 6, compView.groups.slice(0, 4).join(' / '));
+    check('可编辑标签下组件可点击', compView.disabled === 0, compView.disabled + ' 个禁用');
+    check('覆盖标题与评级卡两类', compView.hasH2 && compView.hasRating);
+
+    // 筛选框要能过滤组件（按名字），清空后恢复全部。
+    // 同时验证"换视图会清掉上一个视图的筛选词"——不清的话从资源管理器
+    // 搜过的词会带过来，把组件库过滤成空白。
+    await page.locator('#fileFilter').fill('评级卡');
+    await page.waitForTimeout(300);
+    const filtered = await page.evaluate(function () {
+      return {
+        rows: document.querySelectorAll('.comp-row').length,
+        names: Array.from(document.querySelectorAll('.comp-name')).map(function (n) {
+          return n.textContent;
+        }),
+      };
+    });
+    check(
+      '筛选框能过滤组件',
+      filtered.rows > 0 && filtered.rows < 29 && filtered.names.every(function (n) {
+        return n.indexOf('评级卡') !== -1;
+      }),
+      filtered.rows + ' 个：' + filtered.names.join(' / '),
+    );
+
+    await page.locator('#fileFilter').fill('');
+    await page.waitForTimeout(300);
+
+    // 去别的视图再回来，筛选框应该是空的
+    await page.locator('.actbar-btn[data-view="files"]').click();
+    await page.locator('#fileFilter').fill('nonexistent-xyz');
+    await page.locator('.actbar-btn[data-view="components"]').click();
+    await page.waitForTimeout(300);
+    const afterSwitch = await page.evaluate(function () {
+      return {
+        value: (document.getElementById('fileFilter') || {}).value,
+        rows: document.querySelectorAll('.comp-row').length,
+      };
+    });
+    check(
+      '换视图会清掉上一个视图的筛选词',
+      afterSwitch.value === '' && afterSwitch.rows === 29,
+      'value=' + JSON.stringify(afterSwitch.value) + ' rows=' + afterSwitch.rows,
+    );
+
+    // 点击「章节标题」并在编辑器里确认插入了 <h2>
+    const before = await page.evaluate(function () {
+      return window.__editorTest.editor.getModel().getValue();
+    });
+
+    await page.locator('.comp-row[data-component="h2"]').click();
+    await page.waitForTimeout(400);
+
+    const after = await page.evaluate(function () {
+      return window.__editorTest.editor.getModel().getValue();
+    });
+
+    check('点击组件后内容变长', after.length > before.length, before.length + ' → ' + after.length);
+    check('插入了 h2 标签', /<h2>章节标题<\/h2>/.test(after));
+
+    // 插入后应选中占位文字（「章节标题」），用户直接打字就替换掉它。
+    // 这比"光标停在某处"更好用，也是判断锚点有没有生效的依据。
+    const caret = await page.evaluate(function () {
+      const ed = window.__editorTest.editor;
+      const sel = ed.getSelection();
+      const model = ed.getModel();
+      return {
+        selected: model.getValueInRange(sel),
+        empty: sel.isEmpty(),
+        lineText: model.getLineContent(sel.startLineNumber),
+      };
+    });
+    check(
+      '插入后选中占位文字',
+      caret.selected === '章节标题' && caret.empty === false,
+      JSON.stringify(caret.selected) + ' @ ' + JSON.stringify(caret.lineText.slice(0, 40)),
+    );
+
+    // 直接打字应该替换掉占位文字，而不是拼在它旁边
+    await page.keyboard.type('全新标题');
+    await page.waitForTimeout(300);
+    const typed = await page.evaluate(function () {
+      return window.__editorTest.editor.getModel().getValue();
+    });
+    check('直接打字替换占位文字', /<h2>全新标题<\/h2>/.test(typed));
+
+    // 撤销：插入与随后的打字是两次编辑，撤两次应回到插入前。
+    // （不要求"一次撤销撤回整个插入"——那是 executeEdits 本身的行为，
+    //   已经在 check-undo.mjs 里单独验过。）
+    await page.evaluate(function () {
+      const ed = window.__editorTest.editor;
+      ed.trigger('test', 'undo', null);
+      ed.trigger('test', 'undo', null);
+    });
+    await page.waitForTimeout(300);
+    const undone = await page.evaluate(function () {
+      return window.__editorTest.editor.getModel().getValue();
+    });
+    check(
+      '撤销可撤回插入与打字',
+      undone.indexOf('<h2>') === -1,
+      'h2 剩余 ' + (undone.match(/<h2>/g) || []).length,
+    );
+
+    // 只读标签：列表仍然可见，但点不动
+    const readOnlyState = await page.evaluate(function () {
+      const st = window.__fwState;
+      const hist = st.tabs.find(function (t) {
+        return t.virtual;
+      });
+      if (hist) window.__fwWorkbench.commands.executeCommand('workbench.action.activateTab', hist.path);
+      return !!hist;
+    });
+    if (readOnlyState) {
+      await page.waitForTimeout(500);
+      const ro = await page.evaluate(function () {
+        return {
+          rows: document.querySelectorAll('.comp-row').length,
+          disabled: document.querySelectorAll('.comp-row:disabled').length,
+          hint: Array.from(document.querySelectorAll('.side-hint')).map(function (n) {
+            return n.textContent;
+          }),
+        };
+      });
+      check(
+        '只读标签里组件列表仍可见但禁用',
+        ro.rows > 0 && ro.disabled === ro.rows,
+        ro.rows + ' 个 / 禁用 ' + ro.disabled,
+      );
+      check(
+        '只读标签给出了说明',
+        ro.hint.some(function (h) {
+          return h.indexOf('只读') !== -1;
+        }),
+        ro.hint.join(' | '),
+      );
+    } else {
+      check('只读标签里组件列表仍可见但禁用', false, '没有只读标签可测');
+    }
+
+    // 收尾：切回可编辑草稿，后面的步骤要在这个标签上工作
+    await page.evaluate(function () {
+      const st = window.__fwState;
+      const draft = st.tabs.find(function (t) {
+        return t.path.indexOf('test-draft') !== -1 && !t.virtual;
+      });
+      if (draft) window.__fwWorkbench.commands.executeCommand('workbench.action.activateTab', draft.path);
+    });
+    await page.waitForTimeout(400);
+  }
+
+  console.log('\n[14] 主题切换');
   const themeBefore = await page.evaluate(function () {
     return document.documentElement.getAttribute('data-theme');
   });
@@ -681,7 +886,7 @@ async function run() {
     await page.waitForTimeout(400);
   }
 
-  console.log('\n[14] 截图');
+  console.log('\n[15] 截图');
   await page.locator('.actbar-btn[data-view="files"]').click();
   await page.locator('.tab').first().click();
   await page.waitForTimeout(1000);
@@ -690,7 +895,7 @@ async function run() {
   await page.screenshot({ path: path.join(shotDir, 'editor-main.png') });
   console.log('  已保存 screenshots/editor-main.png');
 
-  console.log('\n[15] 控制台错误');
+  console.log('\n[16] 控制台错误');
   // 只把"预期之内"的 404 对应到控制台错误上排除掉。
   //
   // 判据：如果所有 404 都落在 __packs.json（本自测没有应用外壳，必然 404），

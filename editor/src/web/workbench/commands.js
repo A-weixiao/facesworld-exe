@@ -19,6 +19,7 @@ import { IHostBridgeService } from '../services/host-bridge.js';
 import { INotificationService, errorText } from '../platform/notification.js';
 import { AuthError } from '../api.js';
 import { baseName, isDraftPath, normalizePath } from '../skeleton.js';
+import { findComponent } from './components.js';
 
 /**
  * 注册全部命令。
@@ -249,6 +250,58 @@ export function registerCommands(services, context) {
       context.setView('packs');
     },
     { label: '显示资源包', category: '视图' },
+  );
+
+  reg(
+    'workbench.action.showComponents',
+    async () => {
+      context.setView('components');
+    },
+    { label: '显示组件库', category: '视图' },
+  );
+
+  // ============================================================
+  // 组件插入
+  // ============================================================
+
+  reg(
+    'workbench.action.insertComponent',
+    async (_accessor, componentId) => {
+      const notify = services.get(INotificationService);
+      const workbench = services.get(IWorkbenchService);
+      const editor = context.getEditor();
+
+      const component = findComponent(componentId);
+      if (!component) {
+        notify.warn('找不到组件：' + componentId);
+        return;
+      }
+
+      const tab = workbench.activeTab;
+      if (!tab) {
+        notify.warn('先打开一个文件');
+        return;
+      }
+      if (tab.kind === 'readonly' || tab.virtual) {
+        notify.warn('这个文件是只读的');
+        return;
+      }
+      if (!editor) return;
+
+      const ok = editor.insert(component.snippet, {
+        cursor: component.cursor,
+        anchor: component.anchor,
+      });
+
+      if (ok) {
+        // 插完给一句反馈：片段可能插在视口外，没有提示会以为没生效。
+        // 提示里带组件名，用户才能确认"插的是我以为的那个"。
+        context.flash('已插入 ' + component.name);
+      } else {
+        notify.warn('插入失败：当前文件不能编辑');
+      }
+    },
+    { label: '插入组件', category: '组件' },
   );
 
   reg(

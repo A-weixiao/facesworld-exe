@@ -416,6 +416,11 @@ export async function startWorkbench() {
   keybindings.register('Ctrl+Tab', 'workbench.action.nextTab', { allowInInput: true });
   keybindings.register('Ctrl+Shift+Tab', 'workbench.action.previousTab', { allowInInput: true });
 
+  // 组件库：给一个快捷键，写页面时最常用
+  keybindings.register('Ctrl+Alt+C', 'workbench.action.showComponents', {
+    allowInInput: true,
+  });
+
   // 命令面板：VS Code 习惯，放在最高权重，任何上下文都能开
   keybindings.register('Ctrl+Shift+P', 'workbench.action.showCommands', {
     allowInInput: true,

@@ -1,19 +1,20 @@
 // 视图：侧栏
 //
-// 三个视图合一：资源管理器（草稿 + 页面）、历史版本、资源包。
+// 四个视图合一：资源管理器（草稿 + 页面）、组件库、历史版本、资源包。
 //
 // 改造前这是三个函数互相调：renderSidebar() 判断该调 renderFileTree /
 // renderHistory / renderPacks 中的哪一个，而这三个函数又会自己去改
 // sidebarTitle、filter 的显隐。标题与显隐这种"视图外壳"的状态散在三个
 // 渲染函数里，加第四个视图就要改三处。
 //
-// 现在拆成：外壳（标题 + 筛选框）+ 三个 renderer。外壳只管"现在该显示谁"，
-// renderer 只管画自己的内容。
+// 现在拆成：外壳（标题 + 筛选框）+ 四个 renderer。外壳只管"现在该显示谁"，
+// renderer 只管画自己的内容。加第五个视图只需往 VIEWS 加一行 + 一个方法。
 
 import { DisposableStore, on } from '../core/lifecycle.js';
 import { el, clear } from './dom.js';
 import { baseName } from '../skeleton.js';
 import { relativeTime as uiRelativeTime } from '../ui.js';
+import { COMPONENTS, groupComponents } from './components.js';
 import { IAuthService } from '../services/auth.js';
 import { IDocumentService } from '../services/document.js';
 import { IWorkbenchService } from '../services/workbench.js';
@@ -25,6 +26,7 @@ const VIEWS = {
   files: { title: '资源管理器', showFilter: true },
   history: { title: '历史版本', showFilter: false },
   packs: { title: '资源包', showFilter: false },
+  components: { title: '组件库', showFilter: true },
 };
 
 export class SidebarView {
@@ -76,6 +78,17 @@ export class SidebarView {
 
   setView(view) {
     if (!VIEWS[view]) return;
+
+    // 换视图就清掉筛选词。
+    //
+    // 每个视图的筛选框是同一个输入框，词却各管各的：在资源管理器里搜过
+    // "region"，切到组件库后那个词还在，而组件库里没有名字含 "region" 的
+    // 东西——用户看到的是"组件库是空的"。清掉比留着更符合预期。
+    if (view !== this._view) {
+      this._filter = '';
+      if (this._dom.filter) this._dom.filter.value = '';
+    }
+
     this._view = view;
     this.render();
     if (view === 'history' && this._historyPath && !this._history.length) {
@@ -140,6 +153,8 @@ export class SidebarView {
       this._renderPacks(body);
     } else if (this._view === 'history') {
       this._renderHistory(body);
+    } else if (this._view === 'components') {
+      this._renderComponents(body);
     } else {
       this._renderFiles(body);
     }
@@ -360,6 +375,81 @@ export class SidebarView {
       .get(ICommandService)
       .executeCommand(command, ...args)
       .catch((e) => console.error('[sidebar] 命令失败：' + command, e));
+  }
+
+  // ---------- 组件库 ----------
+
+  /**
+   * 组件库：按分组列出可插入的 HTML 片段，点击插到光标处。
+   *
+   * 为什么放在侧栏而不是弹窗：用户插完组件通常要紧接着改内容，
+   * 侧栏常驻才能"插一个、改一个、再插一个"。弹窗每次都要重开。
+   *
+   * 只读文件不隐藏列表，只是点不动——用户仍能看到"有哪些组件"，
+   * 这比整片空白（"为什么这里什么都没有"）清楚。
+   */
+  _renderComponents(body) {
+    const workbench = this._services.get(IWorkbenchService);
+    const tab = workbench.activeTab;
+
+    if (!tab) {
+      body.appendChild(el('div', 'side-hint', '先打开一个文件，再插入组件。'));
+      return;
+    }
+
+    const readOnly = tab.kind === 'readonly' || tab.virtual;
+
+    if (readOnly) {
+      body.appendChild(el('div', 'side-hint', '这个文件是只读的，组件插不进去。'));
+    }
+
+    const kw = this._filter.trim().toLowerCase();
+    const matched = COMPONENTS.filter(function (c) {
+      if (!kw) return true;
+      return (c.name + ' ' + c.group + ' ' + c.id).toLowerCase().indexOf(kw) !== -1;
+    });
+
+    if (!matched.length) {
+      body.appendChild(el('div', 'side-hint', '没有匹配的组件。'));
+      return;
+    }
+
+    for (const g of groupComponents(matched)) {
+      const section = el('div', 'side-section');
+      const head = el('div', 'side-head');
+      head.appendChild(el('span', 'side-head-title', g.group + ' (' + g.items.length + ')'));
+      section.appendChild(head);
+
+      for (const c of g.items) {
+        // title 用片段本身（多行也无所谓，浏览器会把换行压成空格）：
+        // 用户悬停就知道这东西插进去长什么样，不用先点了才知道。
+        const row = el('button', 'comp-row' + (readOnly ? ' disabled' : ''), null, {
+          type: 'button',
+          title: c.snippet.trim(),
+        });
+        row.setAttribute('data-component', c.id);
+        if (readOnly) row.disabled = true;
+
+        row.appendChild(el('span', 'comp-name', c.name));
+        // 右侧给一个小标记，让用户知道这是"插入"而不是"打开"
+        row.appendChild(el('span', 'comp-mark', '＋'));
+
+        if (!readOnly) {
+          this._track(
+            on(row, 'click', () => {
+              this._services
+                .get(ICommandService)
+                .executeCommand('workbench.action.insertComponent', c.id)
+                .catch((e) => console.error('[components] 插入失败', e));
+            }),
+          );
+        }
+
+        section.appendChild(row);
+      }
+
+      body.appendChild(section);
+    }
   }
 
   dispose() {
