@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "build:selfcheck": "node build.mjs --selfcheck",
-    "test": "npm run test:editor && npm run test:workers && npm run test:site && npm run test:auth && npm run test:security && npm run test:mutation",
+    "test": "npm run test:undo && npm run test:lock && npm run test:editor && npm run test:workers && npm run test:site && npm run test:auth && npm run test:security && npm run test:mutation",
     "test:editor": "node run-selfcheck.mjs",
     "test:workers": "node check-worker-rpc.mjs",
     "test:landing": "node check-landing.mjs",
@@ -19,7 +19,10 @@
     "test:packs": "node check-shell-packs.mjs",
     "test:packs:zip": "node check-pack-zip.mjs",
     "test:packs:panel": "node check-packs-panel.mjs",
-    "test:packs:logic": "node check-packs.mjs"
+    "test:packs:logic": "node check-packs.mjs",
+    "pretest": "node build.mjs --selfcheck",
+    "test:undo": "node check-undo.mjs",
+    "test:lock": "node check-lock-scope.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
