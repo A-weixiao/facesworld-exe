@@ -27,14 +27,14 @@ function read(rel) {
   return fs.readFileSync(path.join(SITE, rel), 'utf8');
 }
 
-const draftsApi = read('functions/api/drafts.js');
+const draftsApi = read('functions/api/draft.js');
 const mw = read('functions/_middleware.js');
 
 // ============================================================
 // 1. 列表接口：公开
 // ============================================================
 check(
-  'GET /api/drafts 返回全部草稿（公开）',
+  'GET /api/draft 返回全部草稿（公开）',
   /const drafts = await listDrafts\(env\)/.test(draftsApi),
   '',
 );
@@ -60,11 +60,11 @@ check('getDraft 导入已移除（不留死引用）', !/import \{ getDraft \}/.
 // 3. 写操作仍然受保护（这部分从未回退，且必须保持）
 // ============================================================
 //
-// 公开的是"读"，不是"写"。POST /api/drafts 创建草稿仍需登录，
+// 公开的是"读"，不是"写"。POST /api/draft 创建草稿仍需登录，
 // 修改/删除走各自的鉴权。这一条不能因为读的放开而被误删。
 
 check(
-  'POST /api/drafts 仍需登录',
+  'POST /api/draft 仍需登录',
   /request\.method\s*!==\s*'GET'\s*&&\s*!user/.test(draftsApi),
   '',
 );

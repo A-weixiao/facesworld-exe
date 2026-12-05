@@ -55,16 +55,16 @@ server.listen(0, '127.0.0.1', async function () {
 
   await page.route('**/api/**', function (route) {
     const p = new URL(route.request().url()).pathname;
-    if (p === '/api/bootstrap') {
+    if (p === '/api/account/bootstrap') {
       return route.fulfill({ json: { user: { id: 1, username: 't', is_owner: true } } });
     }
-    if (p === '/api/drafts') {
+    if (p === '/api/draft') {
       return route.fulfill({
         json: [{ path: 'drafts/d.html', title: 'D', authorId: 1, status: 'revision' }],
       });
     }
-    if (p === '/api/pages') return route.fulfill({ json: { pages: [] } });
-    if (p === '/api/page-content') {
+    if (p === '/api/page') return route.fulfill({ json: { pages: [] } });
+    if (p === '/api/page/content') {
       return route.fulfill({
         json: {
           content: UGLY_HTML,

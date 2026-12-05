@@ -894,8 +894,8 @@ internal sealed class ShellForm : Form
     ///
     /// 有两个独立的异步过程，都要等：
     ///
-    ///   1. /api/bootstrap → 拿到 currentUser → 创建 .acc-user
-    ///   2. /api/roles     → 拿到全站头像表 → renderAvatar 才能给出 &lt;img&gt;
+    ///   1. /api/account/bootstrap → 拿到 currentUser → 创建 .acc-user
+    ///   2. /api/meta/roles     → 拿到全站头像表 → renderAvatar 才能给出 &lt;img&gt;
     ///
     /// 如果只等第 1 个，account.js 里 currentUser.avatar_url 为空、roles
     /// 也还没到，renderAvatar 会画出首字母 div，标题栏就永远显示首字母——
@@ -909,7 +909,7 @@ internal sealed class ShellForm : Form
         // 用"页面内观察 + 主动上报"而不是 C# 轮询。
         //
         // 轮询的问题：NavigationCompleted 触发时页面刚 onload，account.js
-        // 还没请求完 /api/bootstrap；而轮询脚本跑在页面里，一旦页面发生
+        // 还没请求完 /api/account/bootstrap；而轮询脚本跑在页面里，一旦页面发生
         // 导航（比如带 __fw_host 的那次重定向）就会被打断，C# 侧只会看到
         // 一串 pending 直到超时。
         //
@@ -1243,7 +1243,7 @@ internal sealed class ShellForm : Form
                 // 头像地址优先从站点自己的数据源取，而不是读 DOM。
                 //
                 // 为什么：账户区里那张图什么时候出现、是 <img> 还是首字母
-                // <div>，取决于 /api/roles 什么时候到、以及站点有没有重画
+                // <div>，取决于 /api/meta/roles 什么时候到、以及站点有没有重画
                 // 账户区 —— 这是纯时序问题，抓 DOM 时好时坏（实测 5 次里
                 // 失败 1 次）。而 fw.roles.avatarsById 是稳定数据源，
                 // 只要它到了就一定有值。
@@ -1816,7 +1816,7 @@ internal sealed class ShellForm : Form
     ///
     /// 会话 Cookie 归站点所有，编辑器手里那份只是宿主注入的副本 ——
     /// 自己在本地删掉没有意义，站点那边的 Cookie 还在。所以必须回站点
-    /// 调 /api/logout。
+    /// 调 /api/account/logout。
     /// </summary>
     private async Task SiteLogoutAsync()
     {
@@ -1833,7 +1833,7 @@ internal sealed class ShellForm : Form
                 (function () {
                   try {
                     if (window.fw && window.fw.logout) { window.fw.logout(); return 'logout'; }
-                    fetch('/api/logout', { method: 'POST', credentials: 'same-origin' })
+                    fetch('/api/account/logout', { method: 'POST', credentials: 'same-origin' })
                       .then(function () { location.reload(); });
                     return 'fetch';
                   } catch (e) { return 'error:' + e.message; }
@@ -2176,7 +2176,7 @@ internal sealed class ShellForm : Form
                 await SyncTitleFromWiki();
 
                 // 账户区是异步渲染的：页面 onload 时 account.js 才开始
-                // 请求 /api/bootstrap，拿到用户信息后才往 .account-area
+                // 请求 /api/account/bootstrap，拿到用户信息后才往 .account-area
                 // 里插 .acc-user。所以在 NavigationCompleted 里同步一次
                 // 只能读到"未登录"，要等它出现后再补一次。
                 //

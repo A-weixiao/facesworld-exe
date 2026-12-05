@@ -99,10 +99,10 @@ function makeApiHandler() {
 
     // ---------- GET ----------
     if (req.method() === 'GET') {
-      if (p === '/api/bootstrap') {
+      if (p === '/api/account/bootstrap') {
         return route.fulfill({ json: { user: USER } });
       }
-      if (p === '/api/drafts') {
+      if (p === '/api/draft') {
         return route.fulfill({
           json: [
             {
@@ -117,12 +117,12 @@ function makeApiHandler() {
           ],
         });
       }
-      if (p === '/api/pages') {
+      if (p === '/api/page') {
         return route.fulfill({
           json: { pages: [{ path: '/entity-1.html', title: 'Entity 1', authorId: 1, tags: [] }] },
         });
       }
-      if (p === '/api/page-content') {
+      if (p === '/api/page/content') {
         return route.fulfill({
           json: {
             path: url.searchParams.get('path'),
@@ -134,7 +134,7 @@ function makeApiHandler() {
           },
         });
       }
-      if (p === '/api/page-history') {
+      if (p === '/api/page/history') {
         return route.fulfill({
           json: {
             revisions: [
@@ -148,14 +148,14 @@ function makeApiHandler() {
           },
         });
       }
-      if (p === '/api/page-revision-content') {
+      if (p === '/api/page/revision-content') {
         return route.fulfill({ json: { content: '<html><!-- 历史版本 --></html>' } });
       }
       return route.fulfill({ json: {} });
     }
 
     // ---------- POST ----------
-    if (p === '/api/page-content') {
+    if (p === '/api/page/content') {
       SAVED_PAYLOADS.push(JSON.parse(req.postData() || '{}'));
       return route.fulfill({ json: { success: true, path: '/drafts/test-draft.html' } });
     }

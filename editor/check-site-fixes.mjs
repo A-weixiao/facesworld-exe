@@ -30,7 +30,7 @@ function read(rel) {
 // 1. report-decision 必须用 requireModerator
 // ============================================================
 {
-  const src = read('functions/api/report-decision.js');
+  const src = read('functions/api/moderation/report-decision.js');
   check(
     'report-decision 使用 requireModerator',
     /requireModerator\s*\(/.test(src),
@@ -46,7 +46,7 @@ function read(rel) {
 // 2. admin-punish-batch 必须有站长保护
 // ============================================================
 {
-  const src = read('functions/api/admin-punish-batch.js');
+  const src = read('functions/api/moderation/punish-batch.js');
   check('admin-punish-batch 检查 is_owner', /is_owner/.test(src));
   check('admin-punish-batch 检查自我封禁', /user\.id/.test(src));
 
@@ -75,7 +75,7 @@ function read(rel) {
 // 3. edit-copy 扩展名映射
 // ============================================================
 {
-  const src = read('functions/api/edit-copy.js');
+  const src = read('functions/api/page/edit-copy.js');
 
   // 不再出现那个有歧义的 replace。
   //

@@ -68,7 +68,7 @@ export class AuthService {
       const data = await api.bootstrap();
       this._setUser((data && data.user) || null);
     } catch (e) {
-      // 未登录时 /api/bootstrap 正常返回 { user: null }，走到这里说明真的出错了
+      // 未登录时 /api/account/bootstrap 正常返回 { user: null }，走到这里说明真的出错了
       this._setUser(null);
     }
     return this._user;
@@ -78,7 +78,7 @@ export class AuthService {
    * 退出登录。
    *
    * 只在**非宿主**环境（浏览器直接打开 dist）下由命令直接调用 ——
-   * 那时没有维基 WebView 可以代为登出，只能自己打一次 /api/logout。
+   * 那时没有维基 WebView 可以代为登出，只能自己打一次 /api/account/logout。
    * 在桌面应用里，退出由站点执行（见 host-bridge 的 requestSiteLogout），
    * 因为会话 Cookie 归站点所有，删本地副本没有意义。
    */

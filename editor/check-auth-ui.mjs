@@ -1,7 +1,7 @@
 // 登录 / 注册面板验证
 //
 // 这一轮新增了注册入口。注册依赖两样外部东西，都是"不测就会出错"的类型：
-//   · 邮箱验证码要 POST /api/send-email-code（用途必须是 register）
+//   · 邮箱验证码要 POST /api/account/send-email-code（用途必须是 register）
 //   · Cloudflare Turnstile widget 由外部脚本渲染，容器隐藏时尺寸为 0
 //
 // 用法：node check-auth-ui.mjs
@@ -59,17 +59,17 @@ server.listen(0, '127.0.0.1', async function () {
     const p = url.pathname;
 
     // 未登录
-    if (p === '/api/bootstrap') return route.fulfill({ json: { user: null } });
-    if (p === '/api/drafts') return route.fulfill({ json: [] });
-    if (p === '/api/pages') return route.fulfill({ json: { pages: [] } });
+    if (p === '/api/account/bootstrap') return route.fulfill({ json: { user: null } });
+    if (p === '/api/draft') return route.fulfill({ json: [] });
+    if (p === '/api/page') return route.fulfill({ json: { pages: [] } });
 
-    if (p === '/api/send-email-code') {
+    if (p === '/api/account/send-email-code') {
       const body = JSON.parse(route.request().postData() || '{}');
       sentCodes.push(body);
       return route.fulfill({ json: { success: true } });
     }
 
-    if (p === '/api/login') {
+    if (p === '/api/account/login') {
       const body = JSON.parse(route.request().postData() || '{}');
       return route.fulfill({
         json: { user: { id: 1, username: body.username || 'tester', is_owner: true } },

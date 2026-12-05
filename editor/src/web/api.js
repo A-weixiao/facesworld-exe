@@ -118,11 +118,11 @@ function postJson(path, payload) {
 export const api = {
   // ---------- 账号 ----------
   bootstrap() {
-    return request('/api/bootstrap');
+    return request('/api/account/bootstrap');
   },
 
   login(username, password) {
-    return postJson('/api/login', { username: username, password: password });
+    return postJson('/api/account/login', { username: username, password: password });
   },
 
   /**
@@ -132,7 +132,7 @@ export const api = {
    * 注册码和登录码互不通用。
    */
   sendEmailCode(email, purpose) {
-    return postJson('/api/send-email-code', {
+    return postJson('/api/account/send-email-code', {
       email: email,
       purpose: purpose || 'register',
     });
@@ -146,7 +146,7 @@ export const api = {
    * website 是蜜罐字段，正常用户留空。
    */
   register(payload) {
-    return postJson('/api/register', {
+    return postJson('/api/account/register', {
       username: payload.username,
       password: payload.password,
       email: payload.email,
@@ -157,19 +157,19 @@ export const api = {
   },
 
   logout() {
-    return postJson('/api/logout', {});
+    return postJson('/api/account/logout', {});
   },
 
   // ---------- 列表 ----------
   async listDrafts() {
-    const data = await request('/api/drafts');
+    const data = await request('/api/draft');
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.drafts)) return data.drafts;
     return [];
   },
 
   async listPages() {
-    const data = await request('/api/pages');
+    const data = await request('/api/page');
     if (data && Array.isArray(data.pages)) return data.pages;
     if (Array.isArray(data)) return data;
     return [];
@@ -181,12 +181,12 @@ export const api = {
    * 返回 { content, style, editable, hasStyleBoundary, hasEditBoundary }
    */
   async getPageContent(path) {
-    return request('/api/page-content?path=' + encodeURIComponent(path));
+    return request('/api/page/content?path=' + encodeURIComponent(path));
   },
 
   /** 公开的原始源码（只读场景用） */
   async getPageSource(path) {
-    const res = await fetch('/api/page-source?path=' + encodeURIComponent(path), {
+    const res = await fetch('/api/page/source?path=' + encodeURIComponent(path), {
       credentials: 'same-origin',
       headers: hostToken ? { 'X-FW-Token': hostToken } : {},
     });
@@ -197,11 +197,11 @@ export const api = {
 
   /** 板式 CSS */
   async getThemeContent(path) {
-    return request('/api/theme-content?path=' + encodeURIComponent(path));
+    return request('/api/meta/theme-content?path=' + encodeURIComponent(path));
   },
 
   saveThemeContent(path, content) {
-    return postJson('/api/theme-content', { path: path, content: content });
+    return postJson('/api/meta/theme-content', { path: path, content: content });
   },
 
   /**
@@ -212,39 +212,39 @@ export const api = {
    *   { path, content }          整篇覆盖，仅对没有标记的文件有效
    */
   savePage(payload) {
-    return postJson('/api/page-content', payload);
+    return postJson('/api/page/content', payload);
   },
 
   // ---------- 历史 ----------
   async listHistory(path, limit) {
-    const q = '/api/page-history?path=' + encodeURIComponent(path);
+    const q = '/api/page/history?path=' + encodeURIComponent(path);
     return request(limit ? q + '&limit=' + limit : q);
   },
 
   async getRevision(path, sha) {
     return request(
-      '/api/page-revision-content?path=' + encodeURIComponent(path) + '&sha=' + encodeURIComponent(sha),
+      '/api/page/revision-content?path=' + encodeURIComponent(path) + '&sha=' + encodeURIComponent(sha),
     );
   },
 
   // ---------- 工作流 ----------
   createDraft(payload) {
-    return postJson('/api/drafts', payload);
+    return postJson('/api/draft', payload);
   },
 
   submitReview(path) {
-    return postJson('/api/submit-review', { path: path });
+    return postJson('/api/review/submit', { path: path });
   },
 
   editCopy(path) {
-    return postJson('/api/edit-copy', { path: path });
+    return postJson('/api/page/edit-copy', { path: path });
   },
 
   deletePage(path) {
-    return postJson('/api/delete-page', { path: path });
+    return postJson('/api/page/delete', { path: path });
   },
 
   renameDraft(path, newName) {
-    return postJson('/api/rename-draft', { path: path, newName: newName });
+    return postJson('/api/draft/rename', { path: path, newName: newName });
   },
 };

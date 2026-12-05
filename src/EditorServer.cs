@@ -407,7 +407,7 @@ internal sealed class EditorServer : IDisposable
             //   /api/*          **代理到站点，携带会话 Cookie**
             //
             // 没有这道校验时，本机任意进程（或任意网页发起的盲 CSRF）
-            // 都能借这个代理以登录用户身份调 /api/delete-page。
+            // 都能借这个代理以登录用户身份调 /api/page/delete。
             if (!CheckToken(req))
             {
                 ApplyCors(ctx, origin);

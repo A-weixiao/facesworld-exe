@@ -60,7 +60,7 @@ function readIfExists(rel) {
   const src = readIfExists('src/extension.ts') || '';
 
   // 服务端对带标记的文件拒绝 content 整篇写入（见
-  // facesworld/functions/api/page-content.js 的 lostMarkers 分支）。
+  // facesworld/functions/api/page/content.js 的 lostMarkers 分支）。
   //
   // 插件里两条路都要看：
   //   show_frame = true（默认）→ 走 payload.content  → 被 400

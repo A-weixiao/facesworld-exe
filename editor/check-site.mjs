@@ -54,9 +54,9 @@ function apiHandler(route) {
   const url = new URL(req.url());
   const p = url.pathname;
 
-  if (p === '/api/bootstrap') return route.fulfill({ json: { user: USER } });
-  if (p === '/api/roles') return route.fulfill({ json: { roles: {} } });
-  if (p === '/api/draft-meta') {
+  if (p === '/api/account/bootstrap') return route.fulfill({ json: { user: USER } });
+  if (p === '/api/meta/roles') return route.fulfill({ json: { roles: {} } });
+  if (p === '/api/draft/meta') {
     return route.fulfill({
       json: {
         record: {
@@ -72,7 +72,7 @@ function apiHandler(route) {
       },
     });
   }
-  if (p === '/api/page-source') {
+  if (p === '/api/page/source') {
     return route.fulfill({ body: '<!-- source -->', contentType: 'text/plain; charset=utf-8' });
   }
   return route.fulfill({ json: {} });

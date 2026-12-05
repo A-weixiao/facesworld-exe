@@ -43,7 +43,7 @@ function codeOnly(src) {
 
 const mw = read('functions/_middleware.js');
 const mwCode = codeOnly(mw);
-const draftsApi = read('functions/api/drafts.js');
+const draftsApi = read('functions/api/draft.js');
 
 // ============================================================
 // ① 草稿公开（回退后的既定行为）
@@ -128,7 +128,7 @@ check('policy 正则无双反斜杠', !/policy-[a-z]+\\\\\.html/.test(mwCode));
 // ============================================================
 // ④ report-decision 鉴权（不能回退，这是真漏洞）
 // ============================================================
-const rd = read('functions/api/report-decision.js');
+const rd = read('functions/api/moderation/report-decision.js');
 check('report-decision 用 requireModerator', /requireModerator/.test(rd));
 check(
   'report-decision 不用裸 requireLogin',
