@@ -392,6 +392,21 @@ npm run build
 产出 `src/dist/`（约 6.8 MB）：`app.js`（含 Monaco）、`app.css`（Monaco 内核样式）、
 `ui.css`、三个 Worker、图标字体。
 
+> **`npm run build` 与 `npm run build:selfcheck` 产出不同的 `dist/`。**
+>
+> | 命令 | `__FW_DEV_HOOKS__` | 用途 |
+> |---|---|---|
+> | `npm run build` | `false` | **生产构建**，发布用 |
+> | `npm run build:selfcheck` | `true` | 自测用，会把 `__fwWorkbench` 等调试句柄挂到 window 上 |
+>
+> 后者跑完不会自动还原。打完自测包之后直接 `dotnet publish`，就会把带调试
+> 钩子的编辑器打进发布版。**发布前务必重跑一次 `npm run build`。**
+>
+> 这条不是理论风险：`tests/host-contracts.mjs` 里那条"dev 钩子不该泄漏进
+> 生产产物"的断言，就是因为这件事曾经发生过才加的。该测试检测到 dev 构建时
+> 会跳过并提示，而不是失败——但它跳过意味着**那次没有验证生产产物**，
+> 发布前应先跑生产构建让它真正执行。
+
 ### 2. 再构建程序
 
 ```powershell
@@ -539,6 +554,24 @@ node check-titlebar.mjs     # 8 项：标题栏版面、账户区隐藏、主题
 
 脚本用系统 Edge 而不是 Playwright 自带 Chromium——应用运行在 WebView2 里，
 WebView2 就是 Edge 的内核，同内核验证才有意义。
+
+### 宿主层测试（仓库根目录）
+
+```powershell
+cd E:\GitHub\facesworld-exe
+npm test              # 下面两套一起跑
+npm run test:host     # 15 项：C# 侧脚本区段与宿主契约
+npm run test:editor   # 转发到 editor/ 的 npm test（编辑器全套）
+```
+
+`test:host` 里的 `host-contracts.mjs` 有一条**依赖 `dist/` 产物性质**的断言：
+
+- `dist/` 不存在 → 跳过
+- `dist/` 是 `build:selfcheck` 产物（含 `__fwWorkbench`）→ 跳过，并提示怎么跑生产构建
+- `dist/` 是生产构建 → 真正断言 `__fwHostState` 存在、dev 钩子未泄漏
+
+也就是说，**想让这条断言真正生效，得先跑一次 `npm run build`**。
+平时开发跑 `build:selfcheck` 时它跳过是正常的；发布前请务必用生产构建跑一遍。
 
 ---
 

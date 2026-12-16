@@ -1,0 +1,18 @@
+{
+  "name": "facesworld-exe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Face's World 维基桌面端（只有测试相关的脚本，构建走 dotnet）",
+  "scripts": {
+    "test": "npm run test:host && npm run test:editor",
+    "test:host": "node --test tests/unit/script-section.mjs tests/host-contracts.mjs",
+    "test:editor": "cd editor && npm test",
+    "build": "dotnet build src/FacesWorld.csproj",
+    "build:editor": "cd editor && npm run build",
+    "build:editor:selfcheck": "cd editor && npm run build:selfcheck"
+  },
+  "_notes": {
+    "test 的顺序不能反": "test:host 里 host-contracts 检查 dist 产物性质；test:editor 会跑 build:selfcheck，把 dist 换成带调试钩子的版本。先跑 host 才能验到生产产物。",
+    "发布前": "npm run build:editor && npm run build（顺序也不能反，csproj 内嵌 dist）"
+  }
+}
