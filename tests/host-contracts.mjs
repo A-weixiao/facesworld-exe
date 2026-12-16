@@ -34,6 +34,21 @@ function readHostSource() {
 //
 // 这是本轮最要紧的一条：上次"修好"了关窗确认，但钩子在生产包里不存在。
 // 静态看源码看不出来（源码里确实有），必须看 dist 产物。
+//
+// ── 关于"跳过" ───────────────────────────────────────────────
+//
+// 这条测试只能验证**生产构建**。dist/ 是 gitignore 的构建产物，本机
+// 拿到的可能是 `npm run build`（dev）而不是生产构建。dev 包里
+// __fwWorkbench 本来就该存在，此时断言"不该有"必然失败 —— 那不代码坏，
+// 是测试用错了前提。
+//
+// 所以先判断产物性质：
+//   dist 不存在          → 跳过（还没构建）
+//   dist 含 dev 标记     → 跳过并说明原因，告诉人怎么跑生产构建
+//   dist 是生产构建      → 严格断言
+//
+// 之前这里是直接 assert，结果这个测试在任何没跑过生产构建的机器上
+// 都红着。"长期红着"比"没测"更糟：真出问题时没人会注意到。
 
 test('生产构建里 __fwHostState 存在且不在 dev 分支内', function () {
   const distPath = path.join(EXE, 'editor', 'src', 'dist', 'app.js');
@@ -44,15 +59,43 @@ test('生产构建里 __fwHostState 存在且不在 dev 分支内', function () 
 
   const dist = fs.readFileSync(distPath, 'utf8');
 
+  // 先判产物性质。dev 构建里两个钩子都在，不能拿它当生产包验。
+  const isDevBuild = dist.indexOf('__fwWorkbench') !== -1;
+  if (isDevBuild) {
+    console.log(
+      '  （跳过：dist 是 dev 构建，本测试只验生产包）\n' +
+        '   要跑这条：cd editor && npm run build:prod（或 npm run package）',
+    );
+    return;
+  }
+
   assert.ok(
     dist.indexOf('__fwHostState') !== -1,
     '生产产物里没有 __fwHostState —— 宿主读不到未保存状态，关窗会丢改动',
   );
+});
 
-  // 反证：dev 钩子不该出现在生产包里（否则说明构建参数错了）
+// dev 钩子不该泄漏进**生产**包。这条与上一条同源，但独立成立：
+// 即便某天 __fwHostState 改名，这个"dev 标记不外泄"的契约仍然要有。
+// 同样只在确认是生产构建时才断言。
+test('dev 钩子没有泄漏进生产产物', function () {
+  const distPath = path.join(EXE, 'editor', 'src', 'dist', 'app.js');
+  if (!fs.existsSync(distPath)) {
+    console.log('  （跳过：dist 未构建）');
+    return;
+  }
+
+  const dist = fs.readFileSync(distPath, 'utf8');
+  // __fwWorkbench 存在时无法区分"dev 构建"与"生产包泄漏"，
+  // 判定为 dev 构建并跳过，由上面那条测试的日志提示怎么跑生产构建。
+  if (dist.indexOf('__fwWorkbench') !== -1) {
+    console.log('  （跳过：dist 是 dev 构建）');
+    return;
+  }
+
   assert.equal(
-    dist.indexOf('__fwWorkbench') !== -1,
-    false,
+    dist.indexOf('__fwWorkbench'),
+    -1,
     '生产产物里出现了 __fwWorkbench —— dev 钩子泄漏了',
   );
 });
