@@ -16,10 +16,28 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(__dirname, '..', 'src');
 const ED = __dirname;
 
+/**
+ * 找到某段源码实际所在的文件。
+ *
+ * 宿主按职责拆成了多个文件（Program.cs / ShellForm.*.cs / AppStyles.cs），
+ * 这段代码以后可能再搬。变异测试要改的是"代码本身"，所以按内容定位文件，
+ * 而不是写死文件名 —— 否则一次纯搬迁就会让变异注入静默失败。
+ */
+function locate(needle, prefer) {
+  const files = fs
+    .readdirSync(SRC)
+    .filter((f) => f.endsWith('.cs'))
+    .sort();
+  for (const f of files) {
+    if (fs.readFileSync(path.join(SRC, f), 'utf8').includes(needle)) return path.join(SRC, f);
+  }
+  return path.join(SRC, prefer || 'Program.cs');
+}
+
 const MUTATIONS = [
   {
     name: '把令牌拼回 URL',
-    file: `${SRC}/Program.cs`,
+    file: locate('return _homeUrl + separator + "__fw_host=" + server.Port;', 'Program.cs'),
     from: 'return _homeUrl + separator + "__fw_host=" + server.Port;',
     to: 'return _homeUrl + separator + "__fw_host=" + server.Port + "&__fw_token=" + server.Token;',
     expect: '__fw_token',
@@ -33,7 +51,7 @@ const MUTATIONS = [
   },
   {
     name: '去掉 OpenExternal 的 scheme 校验',
-    file: `${SRC}/Program.cs`,
+    file: locate('private static void OpenExternal', 'Program.cs'),
     // 同一个条件串在 OpenExternal 与 IsSiteUrl 里都出现，必须锚定到
     // OpenExternal 那一处 —— 它后面紧跟着"拒绝打开非 http(s) 协议"这条日志，
     // 而 IsSiteUrl 那边没有。用 replace 的正则 + 只替换这一处。

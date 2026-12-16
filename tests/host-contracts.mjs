@@ -15,6 +15,19 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXE = path.resolve(__dirname, '..');
 
+// 宿主源码按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
+// 下面断言的是契约（谁读了什么、谁调用了什么），不是"某一行在哪个文件"，
+// 所以把 src 下的 C# 源码拼起来匹配 —— 以后继续拆文件也不必再改这里。
+function readHostSource() {
+  const dir = path.join(EXE, 'src');
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.cs'))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
+    .join('\n\n// ---- file boundary ----\n\n');
+}
+
 // ============================================================
 // 1. dirty 钩子在**生产**产物里存在
 // ============================================================
@@ -45,7 +58,7 @@ test('生产构建里 __fwHostState 存在且不在 dev 分支内', function () 
 });
 
 test('宿主源码读的是 __fwHostState，不是 __fwWorkbench', function () {
-  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+  const src = readHostSource();
 
   const m = src.match(/"var h=window\.__fwHostState;"[\s\S]{0,400}/);
   assert.ok(m, 'C# 里没有读 __fwHostState');
@@ -53,7 +66,7 @@ test('宿主源码读的是 __fwHostState，不是 __fwWorkbench', function () {
 });
 
 test('宿主对读不到状态有明确处理，不静默当 0', function () {
-  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+  const src = readHostSource();
   assert.match(src, /unknown/, '没有 unknown 分支');
   assert.match(src, /Log\.Warn\(.*未保存状态/, '读不到时没有记日志');
 });
@@ -152,7 +165,7 @@ test('EditorServer 提供 ClearSessionCookies', function () {
 });
 
 test('登出路径调用了 ClearSessionCookies', function () {
-  const src = fs.readFileSync(path.join(EXE, 'src', 'Program.cs'), 'utf8');
+  const src = readHostSource();
   const m = src.match(/private async Task SiteLogoutAsync[\s\S]*?\n    \}/);
   assert.ok(m, '找不到 SiteLogoutAsync');
   assert.match(

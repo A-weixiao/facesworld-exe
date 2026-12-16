@@ -17,6 +17,19 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROGRAM = path.resolve(__dirname, '..', 'src', 'Program.cs');
+const SRC = path.resolve(__dirname, '..', 'src');
+
+// 宿主源码按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
+// 这些断言守的是契约（消息怎么路由、注入脚本长什么样），不是"某一行在哪个
+// 文件"，所以把 src 下的 C# 源码拼起来使用 —— 以后继续拆文件也不必再改这里。
+function readHost() {
+  return fs
+    .readdirSync(SRC)
+    .filter((f) => f.endsWith('.cs'))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(SRC, f), 'utf8'))
+    .join('\n\n// ---- file boundary ----\n\n');
+}
 
 let failures = 0;
 function check(name, cond, detail) {
@@ -24,7 +37,7 @@ function check(name, cond, detail) {
   console.log((cond ? 'PASS' : 'FAIL').padEnd(5), name, detail || '');
 }
 
-const cs = fs.readFileSync(PROGRAM, 'utf8');
+const cs = readHost();
 
 // ============================================================
 // 1. 从 Program.cs 抽出注入脚本模板
@@ -33,7 +46,7 @@ const cs = fs.readFileSync(PROGRAM, 'utf8');
 // 定位 OpenSiteAuthAsync 里那段 $$""" ... """
 const startIdx = cs.indexOf('var script = $$"""');
 if (startIdx === -1) {
-  console.error('未在 Program.cs 中找到 $$""" 注入脚本');
+  console.error('未在 src 的 C# 源码中找到 $$""" 注入脚本');
   process.exit(1);
 }
 

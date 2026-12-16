@@ -26,7 +26,19 @@ function read(p) {
   return fs.readFileSync(p, 'utf8');
 }
 
-const program = read(path.join(SRC, 'Program.cs'));
+// 宿主源码按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
+// 这些断言守的是契约（谁读了什么、谁调用了什么），不是"某一行在哪个文件"，
+// 所以把 src 下的 C# 源码拼起来匹配 —— 以后继续拆文件也不必再改这里。
+function readHost() {
+  return fs
+    .readdirSync(SRC)
+    .filter((f) => f.endsWith('.cs'))
+    .sort()
+    .map((f) => read(path.join(SRC, f)))
+    .join('\n\n// ---- file boundary ----\n\n');
+}
+
+const program = readHost();
 const server = read(path.join(SRC, 'EditorServer.cs'));
 const packs = read(path.join(SRC, 'ResourcePacks.cs'));
 const downloads = read(path.join(SRC, 'PackDownloads.cs'));

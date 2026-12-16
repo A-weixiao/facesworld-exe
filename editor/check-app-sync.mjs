@@ -35,6 +35,20 @@ function read(rel) {
 }
 
 /**
+ * 宿主源码现在按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
+ * 下面断言的是契约（谁负责同步、谁负责推送），不是"某一行在哪个文件"，
+ * 所以把 src 下的 C# 源码拼起来匹配 —— 以后继续拆文件也不必再改这里。
+ */
+function readHostSources() {
+  return fs
+    .readdirSync(EXE)
+    .filter((f) => f.endsWith('.cs'))
+    .sort()
+    .map((f) => read(f))
+    .join('\n\n// ---- file boundary ----\n\n');
+}
+
+/**
  * 读取编辑器侧源码，返回拼合后的全文。
  *
  * 重构后 app.js 只剩入口，宿主桥接逻辑挪到了 services/host-bridge.js，
@@ -67,7 +81,7 @@ function readEditorSources() {
 }
 
 const server = read('EditorServer.cs');
-const program = read('Program.cs');
+const program = readHostSources();
 const appJs = readEditorSources();
 const titleBar = read('AppTitleBar.cs');
 
