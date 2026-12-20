@@ -6,8 +6,10 @@
   "scripts": {
     "test": "npm run test:host && npm run test:editor",
     "test:host": "node --test tests/unit/script-section.mjs tests/host-contracts.mjs",
+    "test:rust": "node --test tests/rust-contracts.mjs",
     "test:editor": "cd editor && npm test",
     "build": "dotnet build src/FacesWorld.csproj",
+    "build:rust": "cd rust && cargo build --release",
     "build:editor": "cd editor && npm run build",
     "build:editor:selfcheck": "cd editor && npm run build:selfcheck"
   },

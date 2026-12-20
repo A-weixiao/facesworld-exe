@@ -593,6 +593,21 @@ npm run test:editor   # 转发到 editor/ 的 npm test（编辑器全套）
 - ⬜ 托盘最小化 / 开机自启
 - ⬜ 手机 APK（需要 Android SDK 或 Capacitor，是另一条路）
 
+## Rust 重写版（`rust/`）
+
+仓库里另有一个用 Rust 重写的同功能外壳，位于 `rust/`，与原 C# 版（`src/`）并存、
+互不影响：它直接调用 `windows` / `webview2-com` 绑定实现同样的 Win32 + WebView2 宿主逻辑，
+内嵌同一份 `editor/src/dist` 产物，站点与编辑器前端无需任何改动。
+
+- 设计对照、功能清单、与 C# 版的差异、构建方式（MSVC / GNU 工具链）见 [docs/rust-port.md](docs/rust-port.md)
+- 快速开始：先 `cd editor && npm run build`，再 `cd rust && cargo build --release`，
+  产物在 `rust/target/release/FacesWorld.exe`（GNU 目标下同目录还需 `WebView2Loader.dll`）
+- 单元测试：`cd rust && cargo test`；宿主契约：`npm run test:rust`
+- Rust 版通过 `ICoreWebView2Controller::add_AcceleratorKeyPressed` 处理 Ctrl+E / Ctrl+R /
+  Ctrl+Home / F11，**WebView2 聚焦时程序级快捷键同样生效**（补上了 C# 版「已知限制」里的那一条）
+
+---
+
 ## 已知限制
 
 以下都在代码注释里标了原因，列在这里方便一眼看到：
