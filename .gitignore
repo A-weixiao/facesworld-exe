@@ -88,3 +88,6 @@ Thumbs.db
 # 提交信息临时文件（用 git commit -F 时生成，不应进库）
 .git-commit-msg
 *.git-commit-msg*
+
+# 安装程序构建输出（由 installer/build.ps1 生成，可重新生成，不进库）
+/dist/

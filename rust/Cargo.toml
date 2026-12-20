@@ -1,6 +1,6 @@
 [package]
 name = "facesworld"
-version = "1.0.0"
+version = "1.0.8-alpha"
 edition = "2021"
 description = "Face's World 维基与编辑器桌面外壳（Rust 重写版）"
 license = "MIT"

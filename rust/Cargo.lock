@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "facesworld"
-version = "1.0.0"
+version = "1.0.8-alpha"
 dependencies = [
  "getrandom 0.2.17",
  "image",

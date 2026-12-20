@@ -1,6 +1,6 @@
 {
   "name": "facesworld-exe",
-  "version": "1.0.0",
+  "version": "1.0.8",
   "private": true,
   "description": "Face's World 维基桌面端（只有测试相关的脚本，构建走 dotnet）",
   "scripts": {

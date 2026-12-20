@@ -25,7 +25,7 @@
     <DebugType>none</DebugType>
     <PublishReadyToRun>true</PublishReadyToRun>
 
-    <Version>1.0.0</Version>
+    <Version>1.0.8</Version>
     <!--
       不让 git 提交号进版本号。
       SDK 默认会把 HEAD 的 sha 追加成 1.0.0+abc1234，
@@ -33,7 +33,7 @@
       真要追溯构建来源，看的是发布包里的文件时间与 git tag。
     -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <FileVersion>1.0.8.0</FileVersion>
     <Product>Face's World 维基</Product>
     <Company>Face's World</Company>
     <Description>Face's World 维基桌面端</Description>
