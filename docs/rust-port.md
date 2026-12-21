@@ -234,7 +234,15 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
 - **GitHub Actions（macos-latest）**：`.github/workflows/build-macos.yml` 在真实 macOS 上执行
   `cargo test --locked`、`node --test tests/rust-contracts.mjs`、`bundle-macos.sh`（真实链接
   arm64 与 x64 两个二进制、ad-hoc 签名、zip 打包），并上传 artifact。
-  具体运行结果见 Actions 页面；若失败，以该处日志为准。
+  运行 [50733074379](https://github.com/A-weixiao/facesworld-pc/actions/runs/50733074379)
+  （提交 `3220f8d`）**两个架构均成功**，产物已核验：
+  - `1.0.8-alpha-macos-arm64.zip`：内含 `Face's World.app`，可执行文件为 Mach-O arm64
+    （cputype `0x0100000C`），约 9.5 MB，含 `_CodeSignature/CodeResources` 与
+    `Info.plist`（`CFBundleShortVersionString=1.0.8`，`CFBundleIdentifier=cc.gn0.facesworld`）。
+  - `1.0.8-alpha-macos-x64.zip`：Mach-O x86_64（cputype `0x01000007`），约 9.7 MB。
+  - 两个二进制里都能找到内嵌的 `/__editor/` 路由标记，说明编辑器产物已被 `include_bytes!` 打入。
+  - 可从该次运行的 Artifacts 下载 `facesworld-macos-arm64` / `facesworld-macos-x64`
+    （artifacts 保留 14 天）；尚未发布到 GitHub Release。
 
 未在 macOS 实机上人工验证的项目：界面交互（点击、快捷键、全屏）、WKWebView 注入与主题同步、
 下载拦截确认、Gatekeeper 放行流程。这些需要在 macOS 上运行 `.app` 后确认。
