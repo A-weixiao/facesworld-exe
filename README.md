@@ -448,6 +448,15 @@ cd .. && bash rust/scripts/build-macos.sh          # 默认当前架构（Apple 
 也可以由 GitHub Actions 构建：`.github/workflows/build-macos.yml` 在 `macos-latest` 上
 真实编译 arm64 与 x64 两个目标、跑单元测试与契约测试，并上传 zip artifact。
 
+**预编译包**：GitHub Release [`v1.0.8-alpha`](https://github.com/A-weixiao/facesworld-pc/releases/tag/v1.0.8-alpha)
+同时提供 Windows 与 macOS 的 Rust 预览版，共用同一版本号与同一源码提交：
+
+| 平台 | 资产 |
+|---|---|
+| Windows x64 | `FacesWorld-1.0.8-alpha-windows-x64-rust.exe`（Inno Setup 安装包） |
+| macOS Apple Silicon | `1.0.8-alpha-macos-arm64.zip` |
+| macOS Intel | `1.0.8-alpha-macos-x64.zip` |
+
 macOS 版的数据目录：
 
 - 窗口状态：`~/Library/Application Support/FacesWorld/window.json`

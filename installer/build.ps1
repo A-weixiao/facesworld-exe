@@ -66,7 +66,7 @@ $Milestones = @(
   @{ Version = '1.0.8'; Commit = '0484d34' }
 )
 $RustVersion = '1.0.8-alpha'
-$RustCommit = 'd8cde60'
+$RustCommit = 'db67028'
 
 # -File 方式调用时 "1.0.0,1.0.8" 会作为一个字符串传入，这里统一拆开
 $OnlyKeys = @()
@@ -163,7 +163,7 @@ function Build-Rust() {
   if (Test-Path $work) { Remove-Item $work -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $work, "$work\out" | Out-Null
 
-  # 当前工作树即包含 Rust 源码（HEAD 含 d8cde60）；不在解出的树里重新编译，
+  # 当前工作树即包含 Rust 源码（HEAD 含 db67028，Windows + macOS 版）；不在解出的树里重新编译，
   # 而是用仓库自带的 Rust 工程做 release 构建（复用已有依赖缓存）。
   $rustDir = Join-Path $RepoRoot 'rust'
   $env:PATH = "$env:USERPROFILE\.cargo\bin;D:\msys64\mingw64\bin;$env:PATH"

@@ -91,3 +91,6 @@ Thumbs.db
 
 # 安装程序构建输出（由 installer/build.ps1 生成，可重新生成，不进库）
 /dist/
+
+# 发布资产临时目录（上传 GitHub Release 用，可重新下载，不进库）
+/release-assets/
