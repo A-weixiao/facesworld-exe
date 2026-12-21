@@ -25,7 +25,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 三个仓库是**平级**的兄弟目录：
 //
 //   E:\GitHub\
-//     ├── facesworld-exe\editor\   ← 本脚本
+//     ├── facesworld-pc\editor\   ← 本脚本
 //     ├── facesworld\
 //     └── facesworld-editor\
 //
@@ -53,7 +53,7 @@ const TARGETS = [
   // ---- 应用 ----
   // exe 图标：Windows 会在不同位置用不同尺寸，多尺寸能避免模糊
   {
-    dest: path.join(WORKSPACE, 'facesworld-exe', 'src', 'app.ico'),
+    dest: path.join(WORKSPACE, 'facesworld-pc', 'src', 'app.ico'),
     kind: 'ico',
     icoSizes: [16, 24, 32, 48, 64, 128, 256],
   },

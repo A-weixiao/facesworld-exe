@@ -1,8 +1,17 @@
-# Rust 重写版外壳（`rust/`）
+# Rust 桌面外壳（`rust/`）：Windows + macOS
 
-用 Rust 重写桌面外壳的尝试，与现有 C# 版（`src/`）**并存**：C# 版保持原样，
-`rust/` 是可独立构建、独立运行的替代实现，共享同一份编辑器产物
-（`editor/src/dist`）与站点契约。
+Rust 外壳现支持两个平台，共用同一份编辑器产物（`editor/src/dist`）与站点契约：
+
+| 平台 | 宿主实现 | WebView 引擎 | 状态 |
+|---|---|---|---|
+| Windows | `src/win.rs` + `host.rs` / `menu.rs` / `titlebar.rs` | WebView2（`windows` + `webview2-com`） | 与原行为一致 |
+| macOS（11+） | `src/mac.rs` | WKWebView（`wry` + `tao` + `objc2-app-kit`） | 首版，已配置 macOS CI 构建 |
+
+共享模块：`server.rs`（本地回环服务与反向代理）、`packs.rs`（资源包）、
+`bridge.rs`（注入脚本与消息解析）、`theme.rs`（主题推导）、`log.rs`（滚动日志）。
+
+> 历史说明：仓库最初叫 `facesworld-exe`（Windows 专用），现已更名为 `facesworld-pc`
+> 并包含 macOS 版。C# 版（`src/`）仍保留为 Windows 参考实现。
 
 ## 为什么要重写 / 重写了什么
 
@@ -49,7 +58,9 @@ rust/
 ├── Cargo.toml / Cargo.lock
 ├── build.rs            生成内嵌资源表；GNU 目标下复制 WebView2Loader.dll
 ├── src/
-│   ├── main.rs         窗口过程、App 状态、WebView2 生命周期、同步与关窗
+│   ├── main.rs         入口：按平台分派到 win::run() / mac::run()
+│   ├── win.rs          Windows 宿主：窗口过程、App 状态、WebView2 生命周期、同步与关窗
+│   ├── mac.rs          macOS 宿主：tao 事件循环、wry/WKWebView、原生菜单与对话框、同步与关窗
 │   ├── host.rs         Win32 辅助：DPI、DWM、拖动、缩放热区、外部链接
 │   ├── titlebar.rs     自绘标题栏（GDI 绘制 + 命中测试）
 │   ├── menu.rs         跟随主题的 owner-draw 弹出菜单
@@ -59,8 +70,15 @@ rust/
 │   ├── theme.rs        颜色解析与 UiTheme 推导
 │   ├── log.rs          滚动日志
 │   └── appicon.ico     窗口/任务栏图标（与 C# 版同源）
+├── Info.plist          macOS 应用包元信息（CFBundleIdentifier: cc.gn0.facesworld）
+├── scripts/
+│   ├── bundle-macos.sh 在 macOS 上组装 Face's World.app 并 ad-hoc 签名、打 zip
+│   └── build-macos.sh  一键：构建编辑器 → 构建 Rust → 打包
 └── target/             构建产物（已 gitignore）
 ```
+
+仓库根还有 `.github/workflows/build-macos.yml`：在 GitHub 的 macOS runner 上
+真实编译 Apple Silicon 与 Intel 两个目标、跑单元测试与契约测试，并上传 zip 产物。
 
 ## 构建与运行
 
@@ -69,12 +87,12 @@ C++ 工作负载，`webview2-com` 在 MSVC 下静态链接加载器，产物是�
 
 ```powershell
 # 1. 先构建编辑器（与 C# 版共用同一份 dist）
-cd E:\GitHub\facesworld-exe\editor
+cd E:\GitHub\facesworld-pc\editor
 npm install
 npm run build
 
 # 2. 构建 Rust 外壳
-cd E:\GitHub\facesworld-exe\rust
+cd E:\GitHub\facesworld-pc\rust
 cargo build --release
 # 产物：target\release\FacesWorld.exe（Windows 子系统，无控制台窗口）
 
@@ -85,6 +103,57 @@ cargo build --release
 cargo test
 ```
 
+### macOS 构建
+
+前置：macOS 11+、Xcode Command Line Tools（`xcode-select --install`）、Rust stable、Node.js 20+。
+
+```bash
+# 1. 构建编辑器（生产产物；与 Windows 共用同一份 dist）
+cd editor && npm ci && npm run build
+
+# 2. 构建并打包（在仓库根目录；默认当前机器架构）
+bash rust/scripts/build-macos.sh
+# 指定架构：bash rust/scripts/build-macos.sh --arch x64
+
+# 产物：
+#   rust/dist/macos/Face's World.app
+#   rust/dist/macos/<version>-macos-<arm64|x64>.zip
+```
+
+也可以只编译：`cd rust && cargo build --release --target aarch64-apple-darwin`。
+没有 Apple 签名证书时脚本使用 ad-hoc 签名；未公证的包首次打开会被 Gatekeeper
+拦下，需要右键「打开」或在「系统设置 → 隐私与安全性」里放行，或者执行
+`xattr -dr com.apple.quarantine "/Applications/Face's World.app"`。
+
+macOS 版的数据位置（与 Windows 的 `%LOCALAPPDATA%\FacesWorld\` 对应）：
+
+| 内容 | 路径 |
+|---|---|
+| 窗口状态 | `~/Library/Application Support/FacesWorld/window.json` |
+| 资源包（用户安装） | `~/Library/Application Support/FacesWorld/resourcepacks/` |
+| 资源包解压缓存 | `~/Library/Application Support/FacesWorld/packs/` |
+| 诊断日志（4 × 512 KB 滚动） | `~/Library/Logs/FacesWorld/app.log` |
+| 登录态 / 站点数据 | WKWebView 默认数据存储（`~/Library/WebKit/cc.gn0.facesworld` 等系统管理） |
+
+#### macOS 与 Windows 的实现差异（首版）
+
+- **标题栏**：使用系统原生标题栏与窗口按钮（红黄绿），不自绘标题栏；站点菜单、
+  账户入口仍由网页内元素提供，另在菜单栏「站点」里提供同样的站点切换。
+- **菜单栏**：原生 NSMenu——应用（隐藏 ⌘H / 退出 ⌘Q）、编辑（撤销/重做/剪切/
+  复制/粘贴/全选，经 responder 链作用于 WKWebView 输入框与编辑器）、视图（刷新 ⌘R、
+  回到首页 ⌘Home、打开编辑器/回到维基 ⌘E、切换全屏 F11）、站点。
+- **快捷键**：⌘E / ⌘R / ⌘Home / F11 由菜单 key equivalents 统一分发（避免与 WKWebView
+  键盘事件重复触发），退出前同样检查编辑器未保存改动。
+- **右键菜单**：使用 WKWebView 默认菜单（系统提供复制/粘贴/检查元素等），不再自绘。
+- **账户头像**：不抓取头像到标题栏（原生标题栏不显示账户区）；站点右上角账户区仍
+  按注入样式隐藏，登录/注册仍复用站点自己的弹框。
+- **对话框**：资源包安装确认与未保存退出确认使用 `NSAlert`，默认按钮均为「取消」。
+- **下载**：`wry` 的 download started/completed 回调拦截本站 `.zip` / `.fwpack`，
+  用户确认后改写到 `resourcepacks/`，完成后重新扫描并通知编辑器 `__fwReloadPacks`。
+- **日志时间**：macOS 为 UTC ISO-8601（`...Z`），Windows 保持本地时间格式。
+- **WebView2 兼容层**：`bridge.rs` 的 `MAC_HOST_SHIM_SCRIPT` 在 WKWebView 里提供
+  `window.chrome.webview.postMessage`，转发到 wry 的 `window.ipc.postMessage`；
+  编辑器前端与站点脚本无需改动。
 ### 本机使用的 GNU 工具链
 
 开发这台机器没有 Visual Studio Build Tools（缺 `link.exe` 与 Windows SDK），因此
@@ -150,3 +219,22 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
     日志记录「请站点弹出登录框（login）」。
 - 原 C# 版未改动：`src/`、`editor/` 与既有测试保持原样，`npm test` 的宿主契约测试
   仍然针对 `src/*.cs` 通过（Rust 版是新增目录，不影响原测试）。
+
+## macOS 验证记录（本次移植）
+
+开发机是 Windows，无法链接或运行 macOS 二进制，因此 macOS 侧验证分两层：
+
+- **Windows 本机**（GNU 工具链）：
+  - `cargo +stable-x86_64-pc-windows-gnu test`：32 个单元测试全部通过（宿主拆分后共享模块行为不变）。
+  - `cargo +stable-x86_64-pc-windows-gnu check`：Windows 目标编译通过（仅剩无害的 dead_code 提示）。
+  - `cargo +stable-x86_64-pc-windows-gnu check --target aarch64-apple-darwin`：macOS 宿主代码
+    **类型检查通过**（需 `DOCS_RS=1` 绕过 `objc2-exception-helper` 的 Objective-C 编译步骤，
+    该 crate 仅在链接阶段需要；本机无 Apple SDK/链接器，不能产出二进制）。
+  - `node --test tests/rust-contracts.mjs`：14 项契约测试通过（含新增的 macOS 宿主契约）。
+- **GitHub Actions（macos-latest）**：`.github/workflows/build-macos.yml` 在真实 macOS 上执行
+  `cargo test --locked`、`node --test tests/rust-contracts.mjs`、`bundle-macos.sh`（真实链接
+  arm64 与 x64 两个二进制、ad-hoc 签名、zip 打包），并上传 artifact。
+  具体运行结果见 Actions 页面；若失败，以该处日志为准。
+
+未在 macOS 实机上人工验证的项目：界面交互（点击、快捷键、全屏）、WKWebView 注入与主题同步、
+下载拦截确认、Gatekeeper 放行流程。这些需要在 macOS 上运行 `.app` 后确认。

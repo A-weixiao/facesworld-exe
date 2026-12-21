@@ -1,19 +1,24 @@
-# Face's World 桌面版
+# Face's World 桌面版（Windows + macOS）
 
 把 Face's World 维基装进一个独立窗口，并附带一个真正能用的编辑器。
+
+> 仓库已从 `facesworld-exe` 更名为 **`facesworld-pc`**（GitHub 旧地址会自动重定向）。
+> Windows 版保留原 C# 与 Rust 实现；macOS 版由 Rust 外壳（`rust/`，WKWebView）提供，
+> 详见 [docs/rust-port.md](docs/rust-port.md)。
 
 ---
 
 ## 它是什么
 
-一个 Windows 程序，内嵌 Edge 浏览器内核（WebView2）。窗口里有两个视图：
+一个桌面程序，内嵌系统 WebView。Windows 上使用 Edge 浏览器内核（WebView2），
+macOS（11+）上使用 WKWebView（`rust/src/mac.rs`）。窗口里有两个视图：
 
 | 视图 | 内容 |
 |---|---|
 | **维基** | 实时加载 `https://facesworld.gn0.cc`，站点更新后下次打开就是新版 |
 | **编辑器** | 随程序分发的完整代码编辑器，用于编辑云端草稿 |
 
-`Ctrl + E` 在两个视图之间切换。程序会记住你上次停在哪个视图。
+`Ctrl + E`（macOS 上为 `⌘E`）在两个视图之间切换。程序会记住你上次停在哪个视图。
 
 ---
 
@@ -39,7 +44,7 @@
 ## 目录结构
 
 ```
-facesworld-exe/
+facesworld-pc/
 ├── README.md
 ├── docs/
 │   └── resourcepacks.md        资源包格式说明（发布目录之外）
@@ -384,7 +389,7 @@ zip 里的 CSS 常带 `url(./bg.png)` 相对路径，浏览器必须能按相对
 ### 1. 先构建编辑器
 
 ```powershell
-cd E:\GitHub\facesworld-exe\editor
+cd E:\GitHub\facesworld-pc\editor
 npm install
 npm run build
 ```
@@ -410,7 +415,7 @@ npm run build
 ### 2. 再构建程序
 
 ```powershell
-cd E:\GitHub\facesworld-exe\src
+cd E:\GitHub\facesworld-pc\src
 dotnet publish -c Release -r win-x64 --self-contained false -o out
 ```
 
@@ -424,6 +429,35 @@ dotnet publish -c Release -r win-x64 --self-contained false -o out
 `FacesWorld.exe`。目录里的 `resourcepacks\` 是给用户的扩展目录，**必须一起带上**
 （少了它资源包无处可放，但不影响程序启动）。
 
+### macOS 版（Rust 外壳，WKWebView）
+
+macOS 版与 Windows 的 Rust 外壳共用编辑器产物与本地服务，宿主层改用
+`tao` + `wry`（WKWebView）+ `objc2-app-kit`：
+
+```bash
+# 需要 macOS 11+、Xcode Command Line Tools、Rust stable、Node.js 20+
+cd editor && npm ci && npm run build
+cd .. && bash rust/scripts/build-macos.sh          # 默认当前架构（Apple Silicon → arm64）
+# 或指定 Intel：bash rust/scripts/build-macos.sh --arch x64
+```
+
+产物在 `rust/dist/macos/`：`Face's World.app` 与 `<version>-macos-<arch>.zip`。
+脚本做 ad-hoc 签名（无 Developer ID 与公证），首次打开需右键「打开」或在
+「系统设置 → 隐私与安全性」里放行。
+
+也可以由 GitHub Actions 构建：`.github/workflows/build-macos.yml` 在 `macos-latest` 上
+真实编译 arm64 与 x64 两个目标、跑单元测试与契约测试，并上传 zip artifact。
+
+macOS 版的数据目录：
+
+- 窗口状态：`~/Library/Application Support/FacesWorld/window.json`
+- 资源包：`~/Library/Application Support/FacesWorld/resourcepacks/`
+- 日志：`~/Library/Logs/FacesWorld/app.log`
+
+与 Windows 版的首版差异：使用系统原生标题栏与菜单栏（不自绘标题栏、无标题栏头像）、
+右键菜单为 WKWebView 默认菜单、日志时间为 UTC。快捷键为 `⌘E` 切换视图、`⌘R` 刷新、
+`⌘Home` 回首页、`F11` 全屏、`⌘Q` 退出；资源包安装确认与未保存退出确认使用原生
+`NSAlert`，默认按钮均为「取消」。完整说明见 [docs/rust-port.md](docs/rust-port.md)。
 ### 改站点地址
 
 编辑 `src\Program.cs` 顶部：
@@ -445,6 +479,8 @@ FacesWorld.exe https://abc123.facesworld.pages.dev
 ## 快捷键
 
 ### 程序级
+
+> 下表为 Windows 版；macOS 版对应 `⌘E` / `⌘R` / `⌘Home` / `F11` / `⌘Q`。
 
 | 按键 | 作用 |
 |---|---|
@@ -518,7 +554,7 @@ Windows 11 自带；Windows 10 多数也自带（Edge 的组件）。没装时�
 全部离线运行、不碰生产数据：
 
 ```powershell
-cd E:\GitHub\facesworld-exe\editor
+cd E:\GitHub\facesworld-pc\editor
 
 npm run test          # 核心五套
 
@@ -558,7 +594,7 @@ WebView2 就是 Edge 的内核，同内核验证才有意义。
 ### 宿主层测试（仓库根目录）
 
 ```powershell
-cd E:\GitHub\facesworld-exe
+cd E:\GitHub\facesworld-pc
 npm test              # 下面两套一起跑
 npm run test:host     # 15 项：C# 侧脚本区段与宿主契约
 npm run test:editor   # 转发到 editor/ 的 npm test（编辑器全套）
@@ -587,24 +623,30 @@ npm run test:editor   # 转发到 editor/ 的 npm test（编辑器全套）
 - ✅ 资源包：zip 安装、站点注入、编辑器注入、面板管理、下载自动落盘
 - ✅ 本地服务令牌鉴权（堵住本机任意进程借代理操作用户账号）
 - ✅ Release 构建有可查日志
-- ⬜ 安装程序（Setup.exe）—— 现在是绿色版，解压即用
+- ⬜ 安装程序（Setup.exe / .dmg）—— Windows 目前是绿色版；macOS 为 ad-hoc 签名的 .app/.zip（未公证）
 - ⬜ 自定义 URL 协议（`facesworld://edit?path=`）—— 需要安装程序写注册表
 - ⬜ 资源包的签名与来源校验 —— 目前只能靠用户自己判断可信度
 - ⬜ 托盘最小化 / 开机自启
 - ⬜ 手机 APK（需要 Android SDK 或 Capacitor，是另一条路）
+- ✅ macOS 版（Rust 外壳 / WKWebView）：arm64 与 x64 构建脚本、GitHub Actions 工作流；⚠️ 尚未在实机上人工验证界面交互
 
-## Rust 重写版（`rust/`）
+## Rust 外壳（`rust/`）：Windows + macOS
 
-仓库里另有一个用 Rust 重写的同功能外壳，位于 `rust/`，与原 C# 版（`src/`）并存、
-互不影响：它直接调用 `windows` / `webview2-com` 绑定实现同样的 Win32 + WebView2 宿主逻辑，
-内嵌同一份 `editor/src/dist` 产物，站点与编辑器前端无需任何改动。
+`rust/` 是用 Rust 实现的双平台桌面外壳，与 C# 版（`src/`，Windows 参考实现）并存：
 
-- 设计对照、功能清单、与 C# 版的差异、构建方式（MSVC / GNU 工具链）见 [docs/rust-port.md](docs/rust-port.md)
-- 快速开始：先 `cd editor && npm run build`，再 `cd rust && cargo build --release`，
+- **Windows**：`src/win.rs` 直接调用 `windows` / `webview2-com` 实现 Win32 + WebView2 宿主；
+  通过 `ICoreWebView2Controller::add_AcceleratorKeyPressed` 处理 Ctrl+E / Ctrl+R / Ctrl+Home / F11，
+  **WebView2 聚焦时程序级快捷键同样生效**（补上了 C# 版「已知限制」里的那一条）。
+- **macOS（11+）**：`src/mac.rs` 使用 `tao` + `wry`（WKWebView）+ `objc2-app-kit`，
+  原生标题栏与菜单栏，快捷键为 ⌘E / ⌘R / ⌘Home / F11 / ⌘Q，详见下文「macOS 版」。
+- 两个平台共用 `server.rs` / `packs.rs` / `bridge.rs` / `theme.rs` / `log.rs`，并内嵌同一份
+  `editor/src/dist` 产物，站点与编辑器前端无需任何改动。
+
+- 设计对照、功能清单、与 C# 版的差异、构建方式（MSVC / GNU 工具链、macOS）见 [docs/rust-port.md](docs/rust-port.md)
+- Windows 快速开始：先 `cd editor && npm run build`，再 `cd rust && cargo build --release`，
   产物在 `rust/target/release/FacesWorld.exe`（GNU 目标下同目录还需 `WebView2Loader.dll`）
-- 单元测试：`cd rust && cargo test`；宿主契约：`npm run test:rust`
-- Rust 版通过 `ICoreWebView2Controller::add_AcceleratorKeyPressed` 处理 Ctrl+E / Ctrl+R /
-  Ctrl+Home / F11，**WebView2 聚焦时程序级快捷键同样生效**（补上了 C# 版「已知限制」里的那一条）
+- macOS 快速开始：`bash rust/scripts/build-macos.sh`，产物在 `rust/dist/macos/`
+- 单元测试：`cd rust && cargo test`；宿主契约：`npm run test:rust`（含 macOS 宿主契约）
 
 ---
 
@@ -618,4 +660,4 @@ npm run test:editor   # 转发到 editor/ 的 npm test（编辑器全套）
   所以明确写在这里。
 - **程序级快捷键（F11 / Ctrl+E / Ctrl+Home）在 WebView2 聚焦时不生效**：
   WinForms 的 `KeyDown` 收不到子窗口的按键。编辑器内部的快捷键不受影响。
-- **这个目录不是 git 仓库**：`facesworld-exe` 没有版本控制，改动无法回滚。
+- **关于旧解压目录**：绿色版发布包解压后的目录没有 `.git`，不是开发仓库；开发仓库是 Git 管理的 `facesworld-pc`（GitHub: A-weixiao/facesworld-pc）。

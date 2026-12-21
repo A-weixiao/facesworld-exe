@@ -259,6 +259,40 @@ pub fn editor_bootstrap_script(token: &str) -> String {
     )
 }
 
+/// macOS（WKWebView / wry）兼容层：把 WebView2 的 window.chrome.webview.postMessage
+/// 转发到 wry 注入的 window.ipc.postMessage（字符串经 JSON 序列化）。
+/// 编辑器前端与站点脚本里既有的 `window.chrome.webview.postMessage({...})` 因此
+/// 不需要任何改动即可在 macOS 上工作。
+pub const MAC_HOST_SHIM_SCRIPT: &str = r#"
+(function () {
+  if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) return 'exists';
+  try {
+    var api = {
+      postMessage: function (msg) {
+        var text;
+        if (typeof msg === 'string') text = msg;
+        else {
+          try { text = JSON.stringify(msg); } catch (e) { text = String(msg); }
+        }
+        if (window.ipc && typeof window.ipc.postMessage === 'function') {
+          window.ipc.postMessage(text);
+        }
+      },
+      addEventListener: function (type, handler) {
+        if (type !== 'message' || typeof handler !== 'function') return;
+        window.__fwHostMessageHandler = handler;
+      },
+      removeEventListener: function (type, handler) {
+        if (type === 'message' && window.__fwHostMessageHandler === handler) window.__fwHostMessageHandler = null;
+      }
+    };
+    window.chrome = window.chrome || {};
+    window.chrome.webview = api;
+    return 'installed';
+  } catch (e) { return 'error:' + e.message; }
+})();
+"#;
+
 /// 站点登录框脚本：先清理上一轮监听，装 authchange 一次性监听，再调 fw.openAuth(mode)。
 pub fn open_site_auth_script(token: &str, mode: &str) -> String {
     format!(
@@ -458,12 +492,37 @@ pub fn unique_pack_path(dir: &std::path::Path, file_name: &str) -> std::path::Pa
     dir.join(format!("{}-{}{}", stem, timestamp_compact(), ext))
 }
 
+#[cfg(windows)]
 fn timestamp_compact() -> String {
     let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!(
         "{:04}{:02}{:02}{:02}{:02}{:02}",
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
     )
+}
+
+/// 非 Windows 平台（macOS）：UTC 时间 YYYYMMDDhhmmss，仅用于下载文件重名时的后缀。
+#[cfg(not(windows))]
+fn timestamp_compact() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{:04}{:02}{:02}{:02}{:02}{:02}", year, month, d, h, m, s)
 }
 
 #[cfg(test)]

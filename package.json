@@ -1,8 +1,8 @@
 {
-  "name": "facesworld-exe",
+  "name": "facesworld-pc",
   "version": "1.0.8",
   "private": true,
-  "description": "Face's World 维基桌面端（只有测试相关的脚本，构建走 dotnet）",
+  "description": "Face's World 维基桌面端（Windows + macOS；只有测试与构建入口脚本）",
   "scripts": {
     "test": "npm run test:host && npm run test:editor",
     "test:host": "node --test tests/unit/script-section.mjs tests/host-contracts.mjs",
@@ -10,6 +10,8 @@
     "test:editor": "cd editor && npm test",
     "build": "dotnet build src/FacesWorld.csproj",
     "build:rust": "cd rust && cargo build --release",
+    "build:mac": "bash rust/scripts/build-macos.sh",
+    "test:mac": "node --test tests/rust-contracts.mjs",
     "build:editor": "cd editor && npm run build",
     "build:editor:selfcheck": "cd editor && npm run build:selfcheck"
   },

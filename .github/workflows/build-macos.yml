@@ -1,0 +1,91 @@
+name: build-macos
+
+# 在 macOS runner 上真实编译并验证 macOS 版：
+#   · 单元测试 + 宿主契约测试
+#   · 交叉检查 Intel（x86_64-apple-darwin）与 Apple Silicon（aarch64-apple-darwin）
+#   · 组装 Face's World.app 并产出可下载的 zip（手动触发时同时作为 artifact 上传）
+#
+# 触发：手动（workflow_dispatch）、推送到 main 且改动涉及 macOS 宿主/共享模块、PR。
+# 说明：发布用的正式安装包仍走 GitHub Release，资产由手动触发时的 artifact 下载后上传。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - 'editor/src/**'
+      - 'editor/build.mjs'
+      - 'editor/package.json'
+      - 'editor/package-lock.json'
+      - '.github/workflows/build-macos.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/workflows/build-macos.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+
+      - name: 构建编辑器（生产产物，内嵌进可执行文件）
+        working-directory: editor
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Rust 单元测试（宿主共享逻辑）
+        working-directory: rust
+        run: cargo test --locked
+
+      - name: 宿主契约测试（含 macOS 宿主）
+        working-directory: .
+        run: node --test tests/rust-contracts.mjs
+
+      - name: 构建 macOS 应用包
+        working-directory: rust
+        run: bash scripts/bundle-macos.sh --target ${{ matrix.target }}
+
+      - name: 检查产物
+        working-directory: rust
+        run: |
+          APP="dist/macos/Face's World.app"
+          test -x "$APP/Contents/MacOS/FacesWorld"
+          file "$APP/Contents/MacOS/FacesWorld"
+          codesign --verify --deep --strict "$APP"
+          otool -L "$APP/Contents/MacOS/FacesWorld" | head -n 20
+          ls -lh dist/macos/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facesworld-macos-${{ matrix.arch }}
+          path: rust/dist/macos/*.zip
+          if-no-files-found: error
+          retention-days: 14

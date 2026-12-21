@@ -369,10 +369,23 @@ impl ResourcePackStore {
     }
 }
 
+/// 每用户应用数据根目录：
+///   Windows: %LOCALAPPDATA%
+///   macOS:   ~/Library/Application Support
 pub fn local_app_data() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        return home.join("Library").join("Application Support");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
 }
 
 pub fn path_string(p: &Path) -> String {
