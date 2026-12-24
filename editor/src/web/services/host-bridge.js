@@ -1,4 +1,4 @@
-// 服务层：宿主桥（C# 外壳 ↔ 编辑器）
+// 服务层：宿主桥（Rust 外壳 ↔ 编辑器）
 //
 // ── 这一层解决什么 ────────────────────────────────────────
 //
@@ -7,7 +7,7 @@
 //   · 登录态 —— 会话 Cookie 是 HttpOnly + SameSite=Lax，跨源读不到
 //   · 主题   —— 站点偏好存在站点的 localStorage，跨源不可见
 //
-// 都由 C# 外壳转达。改造前这些通信散在 app.js 末尾的四个全局函数里：
+// 都由 Rust 外壳转达。改造前这些通信散在 app.js 末尾的四个全局函数里：
 //   window.__fwApplyHostTheme
 //   window.__fwReloadSession
 //   window.__fwReloadPacks
@@ -166,7 +166,7 @@ export class HostBridgeService {
    * 各自演进的重复逻辑：邮箱登录、协议勾选、Turnstile、邮箱可用性校验、
    * 用户名密码规则…… 站点那边加一项，编辑器这边就漏一项。
    *
-   * 宿主（C#）同时持有维基与编辑器两个 WebView2，天然能跨源操作。
+   * 宿主（Rust）同时持有维基与编辑器两个 WebView，天然能跨源操作。
    * 所以正确做法是：编辑器只表达"我需要登录"，由宿主切到维基视图、
    * 调用站点的 fw.openAuth('login')，让用户面对的是**和网站完全同一个**
    * 登录框。登录成功后再把会话同步回来、切回编辑器。
@@ -192,6 +192,18 @@ export class HostBridgeService {
     if (!this.isHosted) return false;
     this.post({ type: 'fw:site-logout' });
     return true;
+  }
+
+  /**
+   * 通知宿主：编辑器里所有未保存的改动都已保存。
+   *
+   * 宿主可能在后台自动更新时因为「编辑器还有未保存改动」而暂缓安装；
+   * 收到这条消息后会重新检查 dirtyCount，为 0 才退出并安装新版。
+   * 浏览器里直接打开（不在宿主内）时什么也不做。
+   */
+  notifySaved() {
+    if (!this.isHosted) return;
+    this.post({ type: 'fw:saved' });
   }
 
   dispose() {

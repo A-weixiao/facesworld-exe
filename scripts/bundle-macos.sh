@@ -1,25 +1,24 @@
 #!/bin/bash
 # 把 cargo 构建产物组装成 Face's World.app（macOS）。
 #
-# 用法（在仓库的 rust/ 目录下）：
-#   scripts/bundle-macos.sh [--target aarch64-apple-darwin|x86_64-apple-darwin] [--skip-build]
+# 用法（在仓库根目录下）：
+#   bash scripts/bundle-macos.sh [--target aarch64-apple-darwin|x86_64-apple-darwin] [--skip-build]
 #
 # 输出：
 #   dist/macos/Face's World.app        应用包（ad-hoc 签名，可直接在本机运行）
 #   dist/macos/<version>-macos-<arch>.zip  分发包（zip 保留可执行权限与符号链接）
 #
 # 说明：
-#   · 版本号取自 Cargo.toml 的 package.version（当前 1.0.8-alpha）。
+#   · 版本号取自仓库根 Cargo.toml 的 package.version（当前 1.1.0）。
 #   · 未做 Developer ID 签名与公证：首次打开需在「系统设置 → 隐私与安全性」里放行，
 #     或执行 `xattr -dr com.apple.quarantine "/Applications/Face's World.app"`。
 #   · 编辑器产物 editor/src/dist 在编译时由 build.rs 内嵌进可执行文件，运行时不落盘。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-RUST_DIR="$(pwd)"
-REPO_ROOT="$(cd .. && pwd)"
+REPO_ROOT="$(pwd)"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-# CFBundleShortVersionString 要求纯数字点分版本（如 1.0.8）；-alpha 等预发布后缀只用于 zip 文件名
+# CFBundleShortVersionString 要求纯数字点分版本（如 1.1.0）；-alpha 等预发布后缀只用于 zip 文件名（当前正式版无后缀）
 PLIST_VERSION="${VERSION%%-*}"
 TARGET=""
 SKIP_BUILD=0
@@ -61,23 +60,23 @@ if [ "$SKIP_BUILD" != "1" ]; then
   cargo build --release --target "$TARGET"
 fi
 
-BIN="$RUST_DIR/target/$TARGET/release/FacesWorld"
+BIN="$REPO_ROOT/target/$TARGET/release/FacesWorld"
 if [ ! -f "$BIN" ]; then
   echo "找不到构建产物：$BIN" >&2
   exit 1
 fi
 
-OUT_DIR="$RUST_DIR/dist/macos"
+OUT_DIR="$REPO_ROOT/dist/macos"
 APP="$OUT_DIR/Face's World.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/FacesWorld"
 chmod +x "$APP/Contents/MacOS/FacesWorld"
-sed "s/__VERSION__/$PLIST_VERSION/g" "$RUST_DIR/Info.plist" > "$APP/Contents/Info.plist"
+sed "s/__VERSION__/$PLIST_VERSION/g" "$REPO_ROOT/Info.plist" > "$APP/Contents/Info.plist"
 
 # 应用图标：用 macOS 自带的 iconutil 从 AppIcon.icns（若提供）或 icon.svg 生成。
-if [ -f "$RUST_DIR/AppIcon.icns" ]; then
-  cp "$RUST_DIR/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+if [ -f "$REPO_ROOT/AppIcon.icns" ]; then
+  cp "$REPO_ROOT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 else
   # 没有 .icns 时用系统图标服务的默认处理；不阻塞构建
   :

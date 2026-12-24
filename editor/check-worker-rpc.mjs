@@ -1,4 +1,4 @@
-// 直接验证 Monaco + Worker：静态服务 dist，不走 C# 外壳
+// 直接验证 Monaco + Worker：静态服务 dist，不走 Rust 外壳
 //
 // 目的：确认语法校验（诊断）和格式化这两个依赖 Worker 的功能真的可用。
 // 这两个功能都通过 RPC 调用 Worker，任一不通都会暴露出来。

@@ -93,7 +93,7 @@ check(
 
 // ---- 主题跟随 ----
 // 标题栏本身是 WinForms 控件，网页里看不到；这里验证的是
-// "网页确实把新色值暴露出来了"，C# 侧读的就是这些变量。
+// "网页确实把新色值暴露出来了"，Rust 外壳读的就是这些变量。
 async function readTheme() {
   return await page.evaluate(function () {
     var cs = getComputedStyle(document.documentElement);
@@ -130,7 +130,7 @@ check(
   darkB.nav,
 );
 check(
-  '色值是十六进制格式（C# 解析器必须认）',
+  '色值是十六进制格式（标题栏解析器必须认）',
   /^#[0-9a-f]{3,8}$/i.test(darkA.nav),
   darkA.nav,
 );

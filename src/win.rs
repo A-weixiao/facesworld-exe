@@ -1,6 +1,6 @@
 // Face's World 维基 —— Windows 桌面外壳（Rust 重写版）
 //
-// 与 C# 版（src/Program.cs 及 ShellForm.*.cs）行为对齐：
+// 宿主行为约定：
 //   · 无边框窗口 + 自绘标题栏（GDI），可拖动、边缘缩放、DWM 圆角
 //   · 两个 WebView2 实例：维基（直接加载线上站点）与编辑器（本地回环服务）
 //   · Ctrl+E 切换视图；Ctrl+R 刷新；Ctrl+Home 回首页；F11 全屏
@@ -28,7 +28,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_F11, VK_HOME,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Shell::ExtractIconExW;
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIN_SELECT, NOTIFYICONDATAW,
+};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -40,7 +44,7 @@ use webview2_com::{
     WebMessageReceivedEventHandler,
 };
 
-use crate::{bridge, host, log, menu, packs, server, theme, titlebar};
+use crate::{autostart, bridge, host, log, menu, packs, server, theme, titlebar, update};
 
 use bridge::{
     app_styles_script, editor_bootstrap_script, fallback_html, guess_pack_name,
@@ -59,11 +63,24 @@ use titlebar::{decode_data_uri, hwnd_client_rect, AvatarImage, TitleBar, TITLEBA
 const HOME_URL: &str = "https://facesworld.gn0.cc";
 
 const WM_APP_INVOKE: u32 = WM_APP + 1;
+/// 托盘图标的回调消息（Shell_NotifyIcon 投递给主窗口）。
+const WM_APP_TRAY: u32 = WM_APP + 2;
+/// 托盘图标的资源 id（同一窗口可有多个图标，靠它区分）。
+const TRAY_ICON_ID: u32 = 1;
+/// 托盘右键菜单的命令 id。
+const TRAY_CMD_SHOW: u32 = 1;
+const TRAY_CMD_EXIT: u32 = 2;
+/// 单实例互斥体名称（Local\ = 当前登录会话；进程退出自动释放）。
+const SINGLE_INSTANCE_MUTEX: &str = "Local\\FacesWorld.SingleInstance";
+
+/// 托盘图标句柄（HICON 不是 Send，但只在 UI 线程上使用；用裸地址保存）。
+struct TrayIcon(isize);
 
 /// HWND 是裸指针，默认不是 Send；宿主只在 UI 线程解引用它，定时器线程仅用于投递消息。
 #[derive(Clone, Copy)]
 struct SendHwnd(HWND);
 unsafe impl Send for SendHwnd {}
+unsafe impl Sync for SendHwnd {}
 impl SendHwnd {
     fn raw(self) -> HWND {
         self.0
@@ -133,7 +150,22 @@ struct App {
     site_auth_waiting: bool,
 
     allow_close: bool,
+    /// 托盘菜单「退出」进行中：确认后要真正退出，不能因为开了「最小化到托盘」又隐藏。
+    exit_requested: bool,
     close_check_running: bool,
+    /// 已经下载并校验通过、等待安装的更新（有未保存改动时先挂起，等用户保存后再装）。
+    pending_update: Option<update::ReadyUpdate>,
+
+    /// 托盘图标是否已添加（Shell_NotifyIcon NIM_ADD 成功）。
+    tray_added: bool,
+    /// 托盘图标用的 HICON（从 exe 图标提取，退出时 DestroyIcon）。
+    tray_icon: Option<TrayIcon>,
+    /// 应用设置里的「最小化到托盘」：关闭窗口时隐藏到托盘而不是退出。
+    minimize_to_tray: bool,
+    /// 启动时同步过的开机自启状态（用于只在设置变化时重写系统登记）。
+    startup_auto_start: bool,
+    /// 是否已经给过「已最小化到托盘」的一次性气泡提示。
+    tray_hint_shown: bool,
 }
 
 pub(crate) fn run() {
@@ -152,6 +184,15 @@ pub(crate) fn run() {
         })
         .cloned()
         .unwrap_or_else(|| HOME_URL.to_string());
+
+    // 单实例保护：已在运行则激活已有窗口并退出，避免两个实例争用设置 / 窗口状态 / 日志 / WebView 数据目录。
+    if let Some(guard) = acquire_single_instance() {
+        // 守卫必须活到进程结束（退出时自动释放）
+        std::mem::forget(guard);
+    } else {
+        log::info("已有 Face's World 实例在运行，激活已有窗口后退出");
+        return;
+    }
 
     log::info(&format!("FacesWorld Rust 启动，站点 {}", home_url));
 
@@ -220,7 +261,7 @@ pub(crate) fn run() {
     };
 
     let packs = Arc::new(ResourcePackStore::new(&exe_dir()));
-    let server = ensure_server(&home_url, &packs);
+    let server = ensure_server(&home_url, &packs, &state_dir);
     log_packs(&packs);
 
     let site_host = host_of(&home_url);
@@ -247,10 +288,106 @@ pub(crate) fn run() {
         avatar_poll_running: false,
         site_auth_waiting: false,
         allow_close: false,
+        exit_requested: false,
         close_check_running: false,
+        pending_update: None,
+        tray_added: false,
+        tray_icon: None,
+        minimize_to_tray: false,
+        startup_auto_start: false,
+        tray_hint_shown: false,
     });
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(app) as isize);
+    }
+
+    // 应用设置：读取已保存的托盘最小化 / 开机自启；把开机自启重新同步到系统
+    // （可执行文件可能换了位置），并把设置变更监听注册给本地服务。
+    let startup_settings = with_app(hwnd, |app| {
+        let s = update::load_settings(&app.state_dir);
+        app.minimize_to_tray = s.minimize_to_tray;
+        app.startup_auto_start = s.auto_start;
+        app.tray_icon = Some(TrayIcon(icon_big.0 as isize));
+        if s.minimize_to_tray {
+            app.add_tray_icon();
+        }
+        if s.auto_start {
+            if let Err(e) = autostart::apply(true) {
+                log::warn(&format!("同步开机自启设置失败（忽略）：{}", e));
+            }
+        }
+        if let Some(server) = &app.server {
+            let hwnd_send = SendHwnd(app.hwnd);
+            server.set_settings_listener(Arc::new(move |next: &update::AppSettings| {
+                let next = next.clone();
+                post_ui(hwnd_send.raw(), move |app| app.apply_app_settings(&next));
+            }));
+            // 手动检查更新：后台线程执行与自动更新相同的检查/下载，结果写回 server 的 update 状态，
+            // 若有可安装更新再投递到 UI 线程走统一的安装流程。
+            let state_dir = app.state_dir.clone();
+            let server_weak = Arc::downgrade(server);
+            let hwnd_check = SendHwnd(app.hwnd);
+            server.set_update_checker(Arc::new(move || {
+                let state_dir = state_dir.clone();
+                let server_weak = server_weak.clone();
+                let hwnd_check = hwnd_check;
+                let _ = std::thread::Builder::new().name("fw-update-manual".to_string()).spawn(move || {
+                    let result = update::check_update(&state_dir);
+                    let checked_at = Some(update::now_utc_rfc3339());
+                    let (status, ready) = match result {
+                        Ok(Some(ready)) => (
+                            update::UpdateCheck {
+                                state: "update_available".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: Some(ready.version.to_string()),
+                                error: None,
+                                checked_at: checked_at.clone(),
+                            },
+                            Some(ready),
+                        ),
+                        Ok(None) => (
+                            update::UpdateCheck {
+                                state: "up_to_date".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: None,
+                                error: None,
+                                checked_at,
+                            },
+                            None,
+                        ),
+                        Err(e) => (
+                            update::UpdateCheck {
+                                state: "failed".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: None,
+                                error: Some(e),
+                                checked_at,
+                            },
+                            None,
+                        ),
+                    };
+                    if let Some(server) = server_weak.upgrade() {
+                        server.set_update_status(status);
+                    }
+                    if let Some(ready) = ready {
+                        post_ui(hwnd_check.raw(), move |app| app.on_update_ready(ready));
+                    }
+                });
+            }));
+            // 打开日志目录（Windows：ShellExecuteW 打开资源管理器）
+            server.set_log_opener(Arc::new(|| {
+                let dir = log::log_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_folder(&dir);
+            }));
+        }
+        s
+    });
+    if let Some(s) = &startup_settings {
+        log::info(&format!(
+            "应用设置：最小化到托盘 = {}，开机自启 = {}",
+            s.minimize_to_tray, s.auto_start
+        ));
     }
 
     host::apply_dwm_frame(hwnd);
@@ -268,6 +405,14 @@ pub(crate) fn run() {
         if app.editor_mode && app.wiki.is_some() {
             app.show_editor();
         }
+        // 上次自动更新留下的标记：写日志并清理
+        update::note_pending_marker(&app.state_dir);
+        // 启动后台更新检测：无新版本时什么也不发生；有新版本时自动下载、校验并安装
+        let state_dir = app.state_dir.clone();
+        let hwnd_send = SendHwnd(hwnd);
+        update::spawn_check(state_dir, move |ready| {
+            post_ui(hwnd_send.raw(), move |app| app.on_update_ready(ready));
+        });
     });
 
     // 消息循环
@@ -285,6 +430,7 @@ pub(crate) fn run() {
 
     // 退出清理
     with_app(hwnd, |app| {
+        app.remove_tray_icon();
         save_state(&state_file(&app.state_dir), app);
         if let Some(wiki) = app.wiki.take() {
             unsafe {
@@ -317,6 +463,76 @@ pub(crate) fn run() {
 
 fn state_file(state_dir: &PathBuf) -> PathBuf {
     state_dir.join("window.json")
+}
+
+// ============================================================
+// 单实例保护 / 打开日志目录
+// ============================================================
+
+/// 单实例互斥体守卫：句柄在进程退出时由系统释放（run() 里用 mem::forget 保活到进程结束）。
+struct SingleInstanceGuard(#[allow(dead_code)] windows::Win32::Foundation::HANDLE);
+
+/// 尝试成为唯一实例：成功返回守卫；已有实例在运行时激活其窗口并返回 None。
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE, WIN32_ERROR};
+    let name = wide(SINGLE_INSTANCE_MUTEX);
+    unsafe {
+        let _ = SetLastError(WIN32_ERROR(0));
+        match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+            Ok(handle) => {
+                let err = GetLastError();
+                if err == ERROR_ALREADY_EXISTS {
+                    let _ = CloseHandle(handle);
+                    activate_existing_window();
+                    None
+                } else {
+                    Some(SingleInstanceGuard(handle))
+                }
+            }
+            Err(e) => {
+                // 创建互斥体失败（极少见）：不阻止启动，只记日志
+                log::warn(&format!("创建单实例互斥体失败（继续启动）：{}", e));
+                Some(SingleInstanceGuard(HANDLE::default()))
+            }
+        }
+    }
+}
+
+/// 第二个实例：找到已运行实例的主窗口并调到前台（最小化/隐藏到托盘的先恢复）。
+fn activate_existing_window() {
+    let class = wide("FacesWorldShell");
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) {
+            if !hwnd.0.is_null() {
+                let mut pid: u32 = 0;
+                let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 {
+                    let _ = AllowSetForegroundWindow(pid);
+                }
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+/// 用系统默认方式打开文件夹（日志目录）。
+fn open_folder(dir: &std::path::Path) {
+    let path = wide(&dir.to_string_lossy());
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 
 fn exe_dir() -> PathBuf {
@@ -419,8 +635,8 @@ fn rect_intersects_work_area(x: i32, y: i32, w: i32, h: i32) -> bool {
     }
 }
 
-fn ensure_server(home_url: &str, packs: &Arc<ResourcePackStore>) -> Option<Arc<EditorServer>> {
-    match EditorServer::new(home_url, packs.clone()) {
+fn ensure_server(home_url: &str, packs: &Arc<ResourcePackStore>, state_dir: &PathBuf) -> Option<Arc<EditorServer>> {
+    match EditorServer::new(home_url, packs.clone(), state_dir) {
         Ok(s) => Some(s),
         Err(e) => {
             log::error("本地服务启动失败", &e);
@@ -548,6 +764,40 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             run_ui_tasks(hwnd);
             return LRESULT(0);
         }
+        WM_APP_TRAY => {
+            // 托盘图标回调：lParam 的低字是鼠标消息（如 NIN_SELECT / WM_RBUTTONUP / WM_LBUTTONDBLCLK）
+            let mouse_msg = (lparam.0 & 0xFFFF) as u32;
+            let show_menu = match mouse_msg {
+                WM_RBUTTONUP | WM_CONTEXTMENU => true,
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    // 左键单击 / 双击：把窗口恢复出来
+                    with_app(hwnd, |app| app.restore_from_tray());
+                    false
+                }
+                _ if mouse_msg == NIN_SELECT => {
+                    with_app(hwnd, |app| app.restore_from_tray());
+                    false
+                }
+                _ => false,
+            };
+            if show_menu {
+                with_app(hwnd, |app| app.show_tray_menu());
+            }
+            return LRESULT(0);
+        }
+        WM_COMMAND => {
+            let cmd = (wparam.0 & 0xFFFF) as u32;
+            if cmd == TRAY_CMD_SHOW {
+                with_app(hwnd, |app| app.restore_from_tray());
+                return LRESULT(0);
+            }
+            if cmd == TRAY_CMD_EXIT {
+                // 托盘菜单「退出」：与关窗走同一套未保存检查，然后真正退出
+                with_app(hwnd, |app| app.exit_from_tray());
+                return LRESULT(0);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         WM_KEYDOWN => {
             // 键盘焦点在主窗口（标题栏 / 非客户区）时也能响应程序级快捷键
             if handle_shortcut(hwnd, wparam.0 as u32) {
@@ -589,7 +839,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let mut allow = false;
             with_app(hwnd, |app| {
                 save_state(&state_file(&app.state_dir), app);
-                if app.allow_close || app.editor.is_none() {
+                if app.allow_close {
+                    // 真正退出（含自动更新、托盘菜单「退出」、关窗确认后）
+                    allow = true;
+                } else if app.exit_requested {
+                    // 托盘菜单「退出」：先确认未保存改动，确认后走真正的退出
+                    if app.close_check_running {
+                        allow = false;
+                    } else if app.editor.is_none() {
+                        app.close_for_real();
+                        allow = false;
+                    } else {
+                        app.close_check_running = true;
+                        app.check_dirty_before_close();
+                        allow = false;
+                    }
+                } else if app.minimize_to_tray {
+                    // 设置里开了「最小化到托盘」：关闭按钮只是隐藏到托盘，不退出
+                    app.hide_to_tray();
+                    allow = false;
+                } else if app.editor.is_none() {
                     allow = true;
                 } else if app.close_check_running {
                     allow = false;
@@ -603,6 +872,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             return LRESULT(0);
+        }
+        WM_QUERYENDSESSION => {
+            // 系统关机 / 注销：不拦截，也不按「最小化到托盘」隐藏
+            return LRESULT(1);
         }
         WM_DESTROY => {
             PostQuitMessage(0);
@@ -1332,6 +1605,7 @@ impl App {
                     };
                     if answer != IDYES {
                         app.close_check_running = false;
+                        app.exit_requested = false;
                         return;
                     }
                 }
@@ -1343,8 +1617,221 @@ impl App {
     fn close_for_real(&mut self) {
         self.allow_close = true;
         self.close_check_running = false;
+        self.exit_requested = false;
         unsafe {
             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    // ---------- 自动更新 ----------
+
+    /// 后台线程下载并校验通过后，在 UI 线程调用。
+    fn on_update_ready(&mut self, ready: update::ReadyUpdate) {
+        log::info(&format!(
+            "自动更新：{} 已下载并校验通过（{}），准备安装",
+            ready.version, ready.asset_name
+        ));
+        self.pending_update = Some(ready);
+        self.try_install_pending_update();
+    }
+
+    /// 尝试立即安装已就绪的更新；若编辑器有未保存改动则暂不安装，等保存后再装。
+    fn try_install_pending_update(&mut self) {
+        let Some(ed) = &self.editor else {
+            self.install_pending_update_now();
+            return;
+        };
+        let hwnd = self.hwnd;
+        exec_script_result(ed.webview.clone(), DIRTY_COUNT_SCRIPT, move |raw| {
+            let text = raw.trim().trim_matches('"').to_string();
+            post_ui(hwnd, move |app| {
+                let dirty: i64 = if text == "unknown" || text.is_empty() {
+                    log::warn("无法读取编辑器未保存状态（__fwHostState 不可用），按无改动处理");
+                    0
+                } else {
+                    text.parse().unwrap_or(0)
+                };
+                if dirty > 0 {
+                    log::info(&format!(
+                        "自动更新：编辑器还有 {} 个未保存文件，暂缓安装，等待保存后再更新",
+                        dirty
+                    ));
+                    return;
+                }
+                app.install_pending_update_now();
+            });
+        });
+    }
+
+    /// 真正执行安装：启动平台安装器后退出当前进程。
+    fn install_pending_update_now(&mut self) {
+        let Some(ready) = self.pending_update.take() else { return };
+        update::mark_install_started(&self.state_dir, &ready);
+        #[cfg(target_os = "windows")]
+        {
+            match update::launch_installer(&ready.path) {
+                Ok(()) => {
+                    log::info(&format!("自动更新：已启动安装程序 {}，当前进程退出", ready.asset_name));
+                    // 保存窗口状态后退出，让安装器接管并重启新版
+                    save_state(&state_file(&self.state_dir), self);
+                    unsafe {
+                        let _ = PostQuitMessage(0);
+                    }
+                }
+                Err(e) => {
+                    log::warn(&format!("自动更新安装失败（忽略）：{}", e));
+                }
+            }
+        }
+    }
+
+    /// 编辑器报告「保存完成」时调用：如果之前因未保存改动暂缓了更新，现在安装。
+    fn on_editor_saved(&mut self) {
+        if self.pending_update.is_some() {
+            self.try_install_pending_update();
+        }
+    }
+
+    // ---------- 托盘 / 应用设置 ----------
+
+    fn tray_data(&self) -> NOTIFYICONDATAW {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ICON_ID,
+            ..Default::default()
+        };
+        let tip: Vec<u16> = "Face's World 维基".encode_utf16().take(127).collect();
+        nid.szTip[..tip.len()].copy_from_slice(&tip);
+        nid
+    }
+
+    /// 在系统托盘添加图标（幂等：已添加则只更新提示文字）。
+    fn add_tray_icon(&mut self) {
+        if self.tray_added {
+            return;
+        }
+        let mut nid = self.tray_data();
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_APP_TRAY;
+        if let Some(icon) = &self.tray_icon {
+            nid.hIcon = HICON(icon.0 as *mut core::ffi::c_void);
+        }
+        let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+        if ok.as_bool() {
+            self.tray_added = true;
+        } else {
+            log::warn("添加托盘图标失败（忽略）：Explorer 托盘可能尚未就绪");
+        }
+    }
+
+    fn remove_tray_icon(&mut self) {
+        if !self.tray_added {
+            return;
+        }
+        let nid = self.tray_data();
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+        self.tray_added = false;
+    }
+
+    /// 应用设置保存后的回调（在 UI 线程执行）：更新托盘最小化行为、同步开机自启。
+    fn apply_app_settings(&mut self, next: &update::AppSettings) {
+        let want_tray = next.minimize_to_tray;
+        if want_tray != self.minimize_to_tray {
+            self.minimize_to_tray = want_tray;
+            if want_tray {
+                self.add_tray_icon();
+                log::info("应用设置：已开启最小化到托盘（关闭窗口时隐藏到托盘，不退出）");
+            } else {
+                log::info("应用设置：已关闭最小化到托盘");
+            }
+        }
+        // 开机自启：只在设置发生变化时重写系统登记（启动时已同步过）
+        let prev = self.startup_auto_start;
+        if next.auto_start != prev {
+            match autostart::apply(next.auto_start) {
+                Ok(()) => log::info(&format!("应用设置：开机自启 = {}", next.auto_start)),
+                Err(e) => log::warn(&format!("应用设置：写入开机自启失败（忽略）：{}", e)),
+            }
+            self.startup_auto_start = next.auto_start;
+        }
+    }
+
+    /// 隐藏到托盘：移除任务栏按钮，保留 WebView 与本地服务在后台运行。
+    fn hide_to_tray(&mut self) {
+        self.add_tray_icon();
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        log::info("最小化到托盘：窗口已隐藏，左键托盘图标恢复");
+        // 首次隐藏时给一次气泡提示，避免用户以为程序已经退出
+        if !self.tray_hint_shown && self.tray_added {
+            self.tray_hint_shown = true;
+            let mut nid = self.tray_data();
+            nid.uFlags = NIF_INFO;
+            nid.dwInfoFlags = NIIF_INFO;
+            let title: Vec<u16> = "Face's World 仍在后台运行".encode_utf16().collect();
+            let info: Vec<u16> = "已最小化到托盘。左键单击托盘图标恢复窗口，右键菜单可退出。".encode_utf16().collect();
+            let tl = title.len().min(nid.szInfoTitle.len() - 1);
+            let il = info.len().min(nid.szInfo.len() - 1);
+            nid.szInfoTitle[..tl].copy_from_slice(&title[..tl]);
+            nid.szInfo[..il].copy_from_slice(&info[..il]);
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+        }
+    }
+
+    /// 从托盘恢复窗口（也用于第二个实例请求激活已有窗口）。
+    fn restore_from_tray(&mut self) {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            if IsIconic(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        self.layout();
+        self.notify_resize();
+        self.invalidate_titlebar();
+    }
+
+    /// 托盘右键菜单：恢复窗口 / 退出。菜单在光标位置弹出（会被 WM_COMMAND 处理）。
+    fn show_tray_menu(&mut self) {
+        let entries = vec![
+            menu::MenuEntry::item_styled("显示 Face's World", TRAY_CMD_SHOW, true, true),
+            menu::MenuEntry::Separator,
+            menu::MenuEntry::item_styled("退出", TRAY_CMD_EXIT, true, false),
+        ];
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        let cmd = menu::show_themed_menu(self.hwnd, self.theme, &entries, pt.x, pt.y);
+        match cmd {
+            TRAY_CMD_SHOW => self.restore_from_tray(),
+            TRAY_CMD_EXIT => self.exit_from_tray(),
+            _ => {}
+        }
+    }
+
+    /// 托盘菜单「退出」：走与关窗相同的未保存检查，然后真正退出（不受托盘最小化影响）。
+    fn exit_from_tray(&mut self) {
+        self.allow_close = false;
+        self.exit_requested = true;
+        self.close_check_running = false;
+        self.restore_from_tray();
+        if self.editor.is_none() {
+            self.close_for_real();
+        } else {
+            // 经 WM_CLOSE 进入 exit_requested 分支，复用同一套未保存确认
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
     }
 }
@@ -1685,6 +2172,9 @@ fn attach_editor_events(webview: &ICoreWebView2, hwnd: HWND) {
                         }
                         EditorMessage::SiteLogout => {
                             post_ui(hwnd, |app| app.site_logout());
+                        }
+                        EditorMessage::Saved => {
+                            post_ui(hwnd, |app| app.on_editor_saved());
                         }
                         EditorMessage::Ignored => {}
                     }

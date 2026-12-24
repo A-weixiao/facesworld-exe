@@ -12,7 +12,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'scripts/**'
       - 'editor/src/**'
       - 'editor/build.mjs'
       - 'editor/package.json'
@@ -20,7 +24,11 @@ on:
       - '.github/workflows/build-macos.yml'
   pull_request:
     paths:
-      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'scripts/**'
       - '.github/workflows/build-macos.yml'
 
 permissions:
@@ -62,7 +70,6 @@ jobs:
           workspaces: rust -> target
 
       - name: Rust 单元测试（宿主共享逻辑）
-        working-directory: rust
         run: cargo test --locked
 
       - name: 宿主契约测试（含 macOS 宿主）
@@ -70,11 +77,9 @@ jobs:
         run: node --test tests/rust-contracts.mjs
 
       - name: 构建 macOS 应用包
-        working-directory: rust
         run: bash scripts/bundle-macos.sh --target ${{ matrix.target }}
 
       - name: 检查产物
-        working-directory: rust
         run: |
           APP="dist/macos/Face's World.app"
           test -x "$APP/Contents/MacOS/FacesWorld"
@@ -86,6 +91,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: facesworld-macos-${{ matrix.arch }}
-          path: rust/dist/macos/*.zip
+          path: dist/macos/*.zip
           if-no-files-found: error
           retention-days: 14

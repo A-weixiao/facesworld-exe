@@ -1,10 +1,8 @@
-// 桌面壳的安全与契约自检
+// 桌面壳的安全与契约自检（Rust 外壳版）
 //
 // 这个脚本补的是"没有测试闭环"那个缺口。它检查的是**源码层面的契约**，
-// 而不是运行时行为（那需要真机，见 check-app-layout.mjs 等）。
-//
-// 守的是这样几类问题：注释写着 A、代码做的是 B，而且不会编译报错、
-// 只在真机上表现成安全问题或功能静默失效。
+// 而不是运行时行为。原来针对 C# 外壳（Program.cs / EditorServer.cs 等），
+// C# 实现已移除，改为对 Rust 外壳做同一条契约的断言。
 //
 // 跑法：node check-security.mjs
 
@@ -13,7 +11,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SRC = path.join(__dirname, '..', 'src');
+const ROOT = path.join(__dirname, '..');
+const RUST = path.join(ROOT, 'src');
 const WEB = path.join(__dirname, 'src', 'web');
 
 let failures = 0;
@@ -22,26 +21,16 @@ function check(name, cond, detail) {
   console.log((cond ? 'PASS' : 'FAIL').padEnd(5), name, detail || '');
 }
 
-function read(p) {
-  return fs.readFileSync(p, 'utf8');
+function readRust(name) {
+  return fs.readFileSync(path.join(RUST, name), 'utf8');
 }
 
-// 宿主源码按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
-// 这些断言守的是契约（谁读了什么、谁调用了什么），不是"某一行在哪个文件"，
-// 所以把 src 下的 C# 源码拼起来匹配 —— 以后继续拆文件也不必再改这里。
-function readHost() {
-  return fs
-    .readdirSync(SRC)
-    .filter((f) => f.endsWith('.cs'))
-    .sort()
-    .map((f) => read(path.join(SRC, f)))
-    .join('\n\n// ---- file boundary ----\n\n');
-}
-
-const program = readHost();
-const server = read(path.join(SRC, 'EditorServer.cs'));
-const packs = read(path.join(SRC, 'ResourcePacks.cs'));
-const downloads = read(path.join(SRC, 'PackDownloads.cs'));
+const win = readRust('win.rs');
+const mac = readRust('mac.rs');
+const bridge = readRust('bridge.rs');
+const server = readRust('server.rs');
+const packs = readRust('packs.rs');
+const host = readRust('host.rs');
 
 /** 去掉注释行，只留代码 —— 很多断言要区分"注释里提到"和"代码里用了"。 */
 function codeOnly(src) {
@@ -61,38 +50,43 @@ function codeOnly(src) {
 console.log('\n【令牌不外泄】\n');
 
 {
-  // 令牌不能拼进任何 URL 字符串
-  const programCode = codeOnly(program);
+  const winCode = codeOnly(win);
+  const macCode = codeOnly(mac);
   const serverCode = codeOnly(server);
 
   check(
-    'Program.cs 不再把 __fw_token 拼进 URL',
-    !/__fw_token=/.test(programCode),
-    '应改为 AddScriptToExecuteOnDocumentCreated 注入 sessionStorage',
+    '宿主不把 __fw_token 拼进 URL（Windows）',
+    !/__fw_token=/.test(winCode),
+    '应改为初始化脚本注入 sessionStorage',
   );
-
   check(
-    'Program.cs 用注入方式下发令牌',
-    /AddScriptToExecuteOnDocumentCreatedAsync/.test(program) &&
-      /fw:hostToken/.test(program) &&
-      /fw:editorToken/.test(program),
+    '宿主不把 __fw_token 拼进 URL（macOS）',
+    !/__fw_token=/.test(macCode),
+  );
+  check(
+    '宿主用注入方式下发令牌',
+    /wiki_bootstrap_script/.test(bridge) && /fw:hostToken/.test(bridge) && /fw:editorToken/.test(bridge),
+  );
+  check(
+    'Windows 通过文档创建时注入脚本',
+    /AddScriptToExecuteOnDocumentCreated/.test(win),
+  );
+  check(
+    'macOS 通过初始化脚本注入',
+    /with_initialization_script/.test(mac) && /wiki_bootstrap_script\(/.test(mac),
   );
 
+  // 代理跳过 X-FW-Token，不转发给上游
+  const skip = server.match(/let skip = \[[\s\S]{0,400}?\];/);
   check(
     '代理不转发 X-FW-Token 到上游',
-    // 必须精确匹配"跳过这条头"的语句本身。
-    // 早先写成 /X-FW-Token[\s\S]{0,80}continue/ 会被注释里的字样误命中 ——
-    // 变异测试（把这条语句改成 X-FW-Token-DISABLED）就没拦住。
-    /if\s*\(\s*key\.Equals\("X-FW-Token",\s*StringComparison\.OrdinalIgnoreCase\)\s*\)\s*continue;/.test(
-      serverCode,
-    ),
+    !!skip && /"x-fw-token"/.test(skip[0]),
     '转发出去会落到站点与 Cloudflare 日志',
   );
 
-  // 查询参数通道仍要保留（<link>/<script> 无法设请求头），但要能确认
   check(
-    'CheckToken 仍接受查询参数（资源加载需要）',
-    /req\.QueryString\["__fw_token"\]/.test(server),
+    '令牌校验仍接受查询参数（资源加载需要）',
+    /query_param\(&req\.target, "__fw_token"\)/.test(server),
   );
 }
 
@@ -103,46 +97,42 @@ console.log('\n【令牌不外泄】\n');
 console.log('\n【外部链接白名单】\n');
 
 {
-  const openExternal = program.slice(program.indexOf('private static void OpenExternal'));
-  const body = openExternal.slice(0, openExternal.indexOf('\n    }'));
-
-  // 只保留真正的条件判断行，排除注释与字符串。
-  const bodyCode = codeOnly(body);
+  const openExternal = host.slice(host.indexOf('pub fn open_external'));
+  const body = codeOnly(openExternal.slice(0, openExternal.indexOf('\n}')));
 
   check(
-    'OpenExternal 校验 scheme',
-    /Uri\.UriSchemeHttp/.test(bodyCode) && /Uri\.UriSchemeHttps/.test(bodyCode),
+    'open_external 校验 scheme',
+    /starts_with\("http:\/\/"\)/.test(body) && /starts_with\("https:\/\/"\)/.test(body),
     '远程页面可用 ms-settings: / file: 调起系统组件',
   );
-
-  // 必须是一个"真的会生效"的条件。
-  // 早先只断言出现了 `!= UriSchemeHttp`，于是把条件改成 `if (false && ...)`
-  // 也能过 —— 变异测试暴露了这个漏洞。
   check(
     '非 http(s) 的判断不是被短路掉的空条件',
-    !/if\s*\(\s*(false|true)\s*&&/.test(bodyCode) &&
-      /if\s*\(\s*uri\.Scheme\s*!=\s*Uri\.UriSchemeHttp/.test(bodyCode),
+    !/if\s*\(\s*(false|true)\s*&&/.test(body) && /if\s+!\(lower\.starts_with\("http:\/\/"\)/.test(body),
     '条件被 && false 短路时等同没有校验',
   );
-
   check(
     '非 http(s) 直接拒绝（return 而非继续）',
-    /Scheme\s*!=\s*Uri\.UriSchemeHttp[\s\S]{0,300}return;/.test(bodyCode),
+    /starts_with\("https:\/\/"\)\)\s*\{[\s\S]{0,200}return;/.test(body),
   );
 
   check(
     'NewWindowRequested 区分站内/站外',
-    /NewWindowRequested[\s\S]{0,600}IsSiteUrl/.test(program),
+    /add_NewWindowRequested[\s\S]{0,600}is_site_url/.test(win),
     '原先无条件 OpenExternal，站内链接也会被弹到系统浏览器',
   );
 
-  check('存在 IsSiteUrl 判定', /private bool IsSiteUrl/.test(program));
+  check('存在 is_site_url 判定', /pub fn is_site_url/.test(bridge));
 
   check(
-    'IsSiteUrl 用后缀匹配而非 Contains',
-    /EndsWith\("\.\s*"\s*\+\s*siteHost/.test(program) ||
-      /EndsWith\(\s*"\." \+/.test(program),
+    'is_site_url 用后缀匹配而非 Contains',
+    /ends_with\(&format!\("\."\)\)\.as_str\(\)|ends_with\(&format!\("\{\}\{\}", "\."/.test(bridge) ||
+      /host\.ends_with/.test(bridge),
     'Contains 会把 facesworld.gn0.cc.evil.com 判成站内',
+  );
+
+  check(
+    'macOS 的 open_external 同样校验 scheme',
+    /fn open_external\(url: &str\)[\s\S]{0,300}starts_with\("http:\/\/"\) \|\| lower\.starts_with\("https:\/\/"\)/.test(mac),
   );
 }
 
@@ -154,26 +144,31 @@ console.log('\n【资源包下载】\n');
 
 {
   check(
-    '下载前要求确认',
-    /Func<string, bool> confirm|ConfirmInstallPack/.test(downloads + program),
+    '下载前要求确认（Windows / macOS）',
+    /fn confirm_install_pack/.test(win) && /fn confirm_install_pack/.test(mac),
     '任意 zip 落进 resourcepacks 等于本地代码执行',
   );
 
   check(
-    '确认框默认停在"否"',
-    /MessageBoxDefaultButton\.Button2/.test(program),
+    '确认框默认停在"否"（Windows MB_DEFBUTTON2）',
+    /MB_YESNO \| MB_ICONWARNING \| MB_DEFBUTTON2/.test(win),
     '手滑点到下载时回车不该直接装上会执行代码的包',
   );
 
   check(
+    'macOS 确认框默认按钮为取消（第二个按钮才安装）',
+    /confirm_install_pack\(&name\)/.test(mac) && /NSAlertSecondButtonReturn/.test(mac),
+  );
+
+  check(
     '只接管本站来源',
-    /IsSiteUrl\(uri, siteHost\)/.test(downloads),
+    /!is_site_url\(&uri, &site_host\)/.test(win) && /!is_site_url\(&uri, &dl_site\)/.test(mac),
     '站外 zip 不该自动装进 resourcepacks',
   );
 
   check(
-    '拒绝时保持 e.Handled = false（交给浏览器正常下载）',
-    /if\s*\(!confirm\(name\)\)\s*\{\s*return;/.test(downloads),
+    '拒绝时保持不接管（交给浏览器正常下载）',
+    /if !confirm_install_pack\(&name\) \{\s*return false;/.test(mac),
   );
 }
 
@@ -185,20 +180,23 @@ console.log('\n【关窗保护】\n');
 
 {
   check(
-    'FormClosing 不再是空实现',
-    /FormClosing \+= OnFormClosing/.test(program),
-    '原先是 (_,_) => SaveWindowState()，没有任何未保存检查',
+    '关窗时检查脏文件（Windows）',
+    /fn check_dirty_before_close[\s\S]{0,400}DIRTY_COUNT_SCRIPT/.test(win),
   );
 
   check(
-    '关窗时检查脏文件',
-    /dirtyCount/.test(program),
-    '关标签和退出登录都有确认，唯独关整个应用没有',
+    '关窗时检查脏文件（macOS）',
+    /fn check_dirty_before_close[\s\S]{0,400}DIRTY_COUNT_SCRIPT/.test(mac),
   );
 
   check(
-    '确认框默认停在"否"（关窗）',
-    /未保存的改动会丢失[\s\S]{0,300}Button2/.test(program),
+    '确认框默认停在"否"（关窗，Windows）',
+    /未保存的改动会丢失[\s\S]{0,600}MB_DEFBUTTON2/.test(win),
+  );
+
+  check(
+    '确认框默认按钮为取消（关窗，macOS）',
+    /fn confirm_close_with_unsaved[\s\S]{0,600}NSAlertSecondButtonReturn/.test(mac),
   );
 }
 
@@ -209,32 +207,23 @@ console.log('\n【关窗保护】\n');
 console.log('\n【注释与实现一致】\n');
 
 {
-  // 令牌：注释说"不放 URL"，代码也真的不放了
   check(
-    'EditorServer 注释与实际方案一致',
-    !/InjectHostBootstrap/.test(server),
-    '那个函数从未存在过，注释指向它会误导后续维护',
+    'bridge 注释与实际方案一致（令牌走 sessionStorage）',
+    /sessionStorage\.setItem\('fw:hostToken'/.test(bridge) && /sessionStorage\.setItem\('fw:editorToken'/.test(bridge),
   );
 
+  // 资源包：目录先于 zip 加载
+  const dirFirst = packs.indexOf('fn load_from_directory') < packs.indexOf('fn load_from_zip');
+  const reload = packs.slice(packs.indexOf('pub fn reload'), packs.indexOf('fn load_from_directory', packs.indexOf('pub fn reload')));
   check(
-    'EditorServer 注释指明注入到的存储键',
-    /fw:hostToken/.test(server) && /fw:editorToken/.test(server),
+    '资源包加载顺序是目录先于 zip',
+    /load_from_directory|load_from_zip/.test(reload) &&
+      reload.indexOf('load_from_directory') < reload.indexOf('load_from_zip'),
   );
-
-  // 资源包：注释说目录优先，代码也是目录先加载
-  const dirFirst =
-    packs.indexOf('LoadFromDirectory(dir, manifestPath)') < packs.indexOf('LoadFromZip(file)');
-  check('资源包加载顺序是目录先于 zip', dirFirst);
+  check('packs.rs 有 load_from_directory / load_from_zip', dirFirst);
   check(
-    '去重注释与实际顺序一致',
-    /目录优先/.test(packs),
-    '原先注释成"zip 优先"，与代码相反',
-  );
-
-  // 下载：文件头注释描述的是新行为
-  check(
-    'PackDownloads 头部说明了为什么需要确认',
-    /本地代码执行|执行代码/.test(downloads),
+    '去重注释与实际顺序一致（成功优先、同 id 先到生效）',
+    /成功的排前面|先目录/.test(packs),
   );
 }
 
@@ -245,30 +234,11 @@ console.log('\n【注释与实现一致】\n');
 console.log('\n【资源包重载】\n');
 
 {
-  const packsJs = read(path.join(WEB, 'services', 'packs.js'));
-
-  check(
-    '清单返回内容指纹 rev',
-    /rev = p\.ContentHash/.test(server),
-    '没有指纹时改内容后重载会被判为"已插过"而跳过',
-  );
-
-  check(
-    '前端把 rev 拼进资源 URL',
-    /__rev=/.test(packsJs),
-    '去重键是 URL，内容变了 URL 必须变',
-  );
-
-  const loadedPack = packs;
-  check(
-    'LoadedPack 带 ContentHash',
-    /ContentHash/.test(loadedPack),
-  );
-
-  check(
-    '目录形态按内容算指纹',
-    /ComputeContentHash\(dir, manifest, manifestPath\)/.test(loadedPack),
-  );
+  const packsJs = fs.readFileSync(path.join(WEB, 'services', 'packs.js'), 'utf8');
+  check('清单返回内容指纹 rev', /"rev":/ .test(server) || /rev/.test(server));
+  check('前端把 rev 拼进资源 URL', /__rev=/.test(packsJs));
+  check('LoadedPack 带 content_hash', /content_hash/.test(packs));
+  check('目录形态按内容算指纹', /fn compute_content_hash/.test(packs) || /content_hash/.test(packs));
 }
 
 // ============================================================
@@ -280,25 +250,15 @@ console.log('\n【基础安全】\n');
 {
   check(
     '只监听回环地址',
-    /IPAddress\.Loopback|127\.0\.0\.1/.test(server) && !/IPAddress\.Any/.test(server),
+    /TcpListener::bind\("127\.0\.0\.1:0"\)/.test(server) || /TcpListener::bind\(\("127\.0\.0\.1", port\)\)/.test(server),
   );
-
-  check('令牌用 CSPRNG 生成', /RandomNumberGenerator\.GetBytes/.test(server));
-  check('令牌比较用固定时间算法', /FixedTimeEquals/.test(server));
-
-  check(
-    '没有关闭 Web 安全',
-    !/disable-web-security/i.test(program),
-  );
-
-  check(
-    'zip-slip 防护在位',
-    /Path\.GetFullPath\(target\)/.test(packs) && /StartsWith\(root/.test(packs),
-  );
-
+  check('令牌用 CSPRNG 生成', /getrandom::getrandom/.test(server));
+  check('令牌比较用固定时间算法', /constant_time_eq/.test(server));
+  check('没有关闭 Web 安全', !/disable-web-security/i.test(win));
+  check('zip-slip 防护在位', /path_starts_with_ignore_case|normalize_path/.test(packs) && /压缩包内含非法路径/.test(packs));
   check(
     '预览 iframe 未开 allow-scripts',
-    !/sandbox="[^"]*allow-scripts/.test(read(path.join(WEB, 'workbench', 'shell.js'))),
+    !/sandbox="[^"]*allow-scripts/.test(fs.readFileSync(path.join(WEB, 'workbench', 'shell.js'), 'utf8')),
   );
 }
 

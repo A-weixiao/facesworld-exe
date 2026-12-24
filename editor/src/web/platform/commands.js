@@ -14,7 +14,7 @@
 // 而 ✕ 走的是 closeTab(tab.path)，前者在"活动标签已关闭但 activePath 未更新"
 // 的瞬间会关掉错的标签。
 //
-// 命令化之后只有一份实现。快捷键、按钮、命令面板、甚至宿主（C#）发来的
+// 命令化之后只有一份实现。快捷键、按钮、命令面板、甚至宿主（Rust）发来的
 // 消息，统统走 executeCommand('workbench.action.files.save')。顺带得到了
 // 命令面板（Ctrl+Shift+P）——这是 VS Code 里最常用的入口，本项目原先没有。
 

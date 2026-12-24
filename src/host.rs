@@ -21,7 +21,7 @@ pub fn enable_dpi_awareness() {
     }
 }
 
-/// 让无边框窗口仍有 Win11 圆角与深色模式属性（对齐 ShellForm.Chrome.cs 的 ApplyDwmFrame）。
+/// 让无边框窗口仍有 Win11 圆角与深色模式属性。
 pub fn apply_dwm_frame(hwnd: HWND) {
     unsafe {
         let round: i32 = 2; // DWMWCP_ROUND

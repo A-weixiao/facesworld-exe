@@ -1,41 +1,30 @@
-﻿; ============================================================
-; Face's World 维基 桌面端 —— Inno Setup 安装脚本
+; ============================================================
+; Face's World 维基 桌面端 —— Inno Setup 安装脚本（Rust 外壳）
 ; ============================================================
 ;
 ; 用法（由 installer/build.ps1 调用；也可手动 ISCC 编译）：
-;   ISCC.exe /DAppVersion=1.0.8 /DStageDir=<待安装文件目录>
-;             /DOutputDir=<输出目录> /DOutputBaseFilename=1.0.8
-;             /DSetupIcon=<app.ico 绝对路径> installer\FacesWorld.iss
+;   ISCC.exe /DAppVersion=1.1.0 /DStageDir=<待安装文件目录>
+;             /DOutputDir=<输出目录> /DOutputBaseFilename=FacesWorld-1.1.0-windows-x64-rust
+;             /DSetupIcon=<appicon.ico 绝对路径> installer\FacesWorld.iss
 ;
-; Rust 重写预览版额外加 /DRustVariant=1，并使用 AppVersion=1.0.8-alpha。
-;
-; 两个变体使用不同的 AppId 与安装目录：稳定版（C#）历代共用一个 AppId，
-; 新版本直接覆盖升级；Rust 预览版是独立条目，可与稳定版并存，互不覆盖。
-; 两者共用 %LOCALAPPDATA%\FacesWorld 下的用户数据（登录态、资源包等），
-; 安装 / 卸载都不会碰那个目录，也不会删除用户放在 resourcepacks\ 里的内容。
-;
-; 均为框架依赖模式：C# 版需要 .NET 8 桌面运行时（x64）+ WebView2 Runtime，
-; 安装前会检测并给出提示（仍允许继续安装）。Rust 版为原生 exe，只需要
-; WebView2 Runtime。
+; 只有一个变体：Rust 外壳（原生 FacesWorld.exe + WebView2Loader.dll）。
+; 只需要 WebView2 Runtime，不依赖 .NET。AppId 沿用 Rust 版一直使用的那个，
+; 当前版本 1.1.0 是 Rust 外壳的首个正式版（由早期 Rust 预览 1.0.8-alpha → 测试版 1.1.0-alpha 演进而来）。
+; 用户数据在 %LOCALAPPDATA%\FacesWorld 下（登录态、资源包等），安装 / 卸载
+; 都不会碰那个目录，也不会删除用户放在 resourcepacks\ 里的内容。
 ; ============================================================
 
 #ifndef AppVersion
-  #define AppVersion "1.0.8"
+  #define AppVersion "1.1.0"
 #endif
-#ifdef RustVariant
-  #define AppName "Face's World 维基（Rust 预览版）"
-  #define ShortcutName "Face's World 维基（Rust 预览版）"
-  #define InstallDirName "Face's World Rust Preview"
-  #define GroupName "Face's World Rust Preview"
-  #define NeedDotNet 0
-  #define IsRust 1
-#else
+#ifndef AppName
   #define AppName "Face's World 维基"
-  #define ShortcutName "Face's World 维基"
+#endif
+#ifndef InstallDirName
   #define InstallDirName "Face's World"
+#endif
+#ifndef GroupName
   #define GroupName "Face's World"
-  #define NeedDotNet 1
-  #define IsRust 0
 #endif
 
 #ifndef StageDir
@@ -48,15 +37,11 @@
   #define OutputBaseFilename AppVersion
 #endif
 #ifndef SetupIcon
-  #define SetupIcon "..\src\app.ico"
+  #define SetupIcon "..\src\appicon.ico"
 #endif
 
 [Setup]
-#ifdef RustVariant
 AppId={{5F0C3A4E-9D1B-4C7E-8B2A-6E3D7C1F0A92}
-#else
-AppId={{B6C0F2A1-7E3D-4A59-9B14-2F8D6C1A0E01}
-#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -82,6 +67,10 @@ UninstallDisplayIcon={app}\FacesWorld.exe
 LanguageDetectionMethod=none
 ; 版本号带 -alpha 之类后缀时也按字符串显示，不做降级判断报错
 AllowNoIcons=yes
+; 自动更新会以 /SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS 启动安装包：
+; 允许安装器通过 Restart Manager 请求关闭正在运行的旧实例，并在装完后重新启动新版。
+CloseApplications=yes
+RestartApplications=yes
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
@@ -99,59 +88,15 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "{app}\resourcepacks"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\{#ShortcutName}"; Filename: "{app}\FacesWorld.exe"
-Name: "{autodesktop}\{#ShortcutName}"; Filename: "{app}\FacesWorld.exe"; Tasks: desktopicon
+Name: "{group}\{#GroupName}"; Filename: "{app}\FacesWorld.exe"
+Name: "{autodesktop}\{#GroupName}"; Filename: "{app}\FacesWorld.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\FacesWorld.exe"; Description: "启动 {#ShortcutName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\FacesWorld.exe"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
-  DotNetDesktopKey = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App';
   WebView2Key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-
-function HasVersion8(const Names: TArrayOfString): Boolean;
-var
-  I: Integer;
-  V: String;
-begin
-  Result := False;
-  for I := 0 to GetArrayLength(Names) - 1 do
-  begin
-    V := Names[I];
-    if (V = '8.0') or (Copy(V, 1, 4) = '8.0.') then
-      Result := True;
-  end;
-end;
-
-function DirHasVersion8(const Base: String): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := False;
-  if FindFirst(Base + '\8.0*', FindRec) then
-  try
-    repeat
-      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-        Result := True;
-    until Result or not FindNext(FindRec);
-  finally
-    FindClose(FindRec);
-  end;
-end;
-
-function DotNet8DesktopInstalled(): Boolean;
-var
-  Names: TArrayOfString;
-begin
-  Result := False;
-  if RegGetValueNames(HKLM, DotNetDesktopKey, Names) or RegGetValueNames(HKLM64, DotNetDesktopKey, Names)
-    or RegGetValueNames(HKCU, DotNetDesktopKey, Names) or RegGetValueNames(HKCU64, DotNetDesktopKey, Names) then
-    Result := HasVersion8(Names);
-  if not Result then
-    Result := DirHasVersion8(ExpandConstant('{commonpf}\dotnet\shared\Microsoft.WindowsDesktop.App'))
-      or DirHasVersion8(ExpandConstant('{commonpf32}\dotnet\shared\Microsoft.WindowsDesktop.App'));
-end;
 
 function WebView2Installed(): Boolean;
 var
@@ -171,11 +116,6 @@ begin
   if WizardSilent() then
     Exit;
   Msg := '';
-  if ({#NeedDotNet} = 1) and (not DotNet8DesktopInstalled()) then
-  begin
-    Msg := Msg + '未检测到 .NET 8 桌面运行时（x64），Face''s World 维基需要它才能启动。' + #13#10
-      + '下载地址：https://dotnet.microsoft.com/download/dotnet/8.0' + #13#10 + #13#10;
-  end;
   if not WebView2Installed() then
   begin
     Msg := Msg + '未检测到 Microsoft Edge WebView2 Runtime，程序需要它来显示界面。' + #13#10

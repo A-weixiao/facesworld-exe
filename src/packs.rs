@@ -50,7 +50,7 @@ pub struct PackManifest {
 }
 
 /// 宽松解析 pack.json：去注释（// 与 /* */）、去尾逗号，大小写不敏感的字段名由 serde alias 处理。
-/// 与 C# 版 JsonSerializerOptions { PropertyNameCaseInsensitive, AllowTrailingCommas, ReadCommentHandling = Skip } 对齐。
+/// 大小写不敏感的字段名、去尾逗号、去注释（宽松 JSON）。
 pub fn parse_manifest_lenient(text: &str) -> Option<PackManifest> {
     let cleaned = strip_json_leniency(text);
     serde_json::from_str::<PackManifest>(&cleaned).ok()

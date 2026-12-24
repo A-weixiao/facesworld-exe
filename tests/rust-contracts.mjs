@@ -1,6 +1,6 @@
-// Rust 外壳（rust/）的宿主契约检查
+// Rust 外壳（仓库根 crate）的宿主契约检查
 //
-// 与 tests/host-contracts.mjs（针对 C# 源码）平行：这里断言 Rust 重写版保留了
+// 与 tests/host-contracts.mjs（编辑器产物性质契约）平行：这里断言 Rust 宿主保留了
 // 编辑器前端依赖的那些宿主行为，防止在后续改动中被意外丢掉。
 //
 // 用法：node --test tests/rust-contracts.mjs
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const RUST = path.join(ROOT, 'rust', 'src');
+const RUST = path.join(ROOT, 'src');
 
 function read(name) {
   return fs.readFileSync(path.join(RUST, name), 'utf8');
@@ -32,15 +32,15 @@ const all = [main, win, mac, bridge, server, packs, host, titlebar].join('\n');
 const winMain = win;
 
 test('Rust 外壳存在且是可构建的 cargo 工程', () => {
-  assert.ok(fs.existsSync(path.join(ROOT, 'rust', 'Cargo.toml')));
-  assert.ok(fs.existsSync(path.join(ROOT, 'rust', 'build.rs')));
-  const cargo = fs.readFileSync(path.join(ROOT, 'rust', 'Cargo.toml'), 'utf8');
+  assert.ok(fs.existsSync(path.join(ROOT, 'Cargo.toml')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'build.rs')));
+  const cargo = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
   assert.match(cargo, /name = "FacesWorld"/);
   assert.match(cargo, /webview2-com/);
 });
 
 test('内嵌编辑器资源由 build.rs 生成（不落盘）', () => {
-  const build = fs.readFileSync(path.join(ROOT, 'rust', 'build.rs'), 'utf8');
+  const build = fs.readFileSync(path.join(ROOT, 'build.rs'), 'utf8');
   assert.match(build, /include_bytes!/);
   assert.match(build, /editor.*src.*dist/);
   assert.match(build, /WebView2Loader\.dll/);
@@ -204,9 +204,202 @@ test('macOS 共享模块：日志/数据目录不依赖 Windows API', () => {
   assert.match(bridge, /#\[cfg\(windows\)\]\r?\nfn timestamp_compact/);
   assert.match(bridge, /fn timestamp_compact\(\) -> String/);
   // 依赖按平台拆分
-  const cargo = fs.readFileSync(path.join(ROOT, 'rust', 'Cargo.toml'), 'utf8');
+  const cargo = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
   assert.match(cargo, /target\.'cfg\(target_os = "macos"\)'\.dependencies/);
   assert.match(cargo, /wry = \{ version = "0\.58"/);
   assert.match(cargo, /tao = \{ version = "0\.38"/);
   assert.match(cargo, /target\.'cfg\(target_os = "windows"\)'\.dependencies/);
+});
+// ============================================================
+// 自动更新契约（update.rs 共享 + 两平台宿主接入）
+// ============================================================
+
+test('自动更新：启动后台检测，无新版本静默、有新版本自动下载校验并安装', () => {
+  const upd = read('update.rs');
+  const main = read('main.rs');
+  // 共享模块已挂到 crate 根
+  assert.match(main, /mod update;/);
+  // 版本来自 Cargo.toml，不写死
+  assert.match(upd, /env!\("CARGO_PKG_VERSION"\)/);
+  // GitHub Release 源
+  assert.match(upd, /A-weixiao\/facesworld-pc/);
+  assert.match(upd, /api\.github\.com\/repos\/\{\}\/releases/);
+  // 无更新时静默：只写日志，不弹任何对话框
+  assert.match(upd, /没有新版本/);
+  // 只把带 Rust 资产的发布当候选（忽略 C# 稳定版）
+  assert.match(upd, /fn is_rust_release/);
+  // 资产必须校验大小与 SHA-256
+  assert.match(upd, /fn download_and_hash/);
+  assert.match(upd, /fn verify_download/);
+  assert.match(upd, /digest_sha256/);
+  // 平台安装动作
+  assert.match(upd, /fn launch_installer/);
+  assert.match(upd, /fn launch_mac_updater/);
+  assert.match(upd, /\/SILENT/);
+  assert.match(upd, /ditto -x -k/);
+  // 两个宿主都在启动时接入
+  assert.match(winMain, /update::spawn_check/);
+  assert.match(winMain, /update::note_pending_marker/);
+  assert.match(winMain, /fn on_update_ready/);
+  assert.match(winMain, /fn on_editor_saved/);
+  assert.match(mac, /update::spawn_check/);
+  assert.match(mac, /update::note_pending_marker/);
+  assert.match(mac, /fn on_update_ready/);
+  assert.match(mac, /fn on_editor_saved/);
+  // 有未保存改动时暂缓安装，等编辑器保存后再装
+  assert.match(winMain, /暂缓安装/);
+  assert.match(mac, /暂缓安装/);
+  // 编辑器保存完成后通知宿主 fw:saved
+  assert.match(bridge, /fw:saved/);
+  assert.match(bridge, /EditorMessage::Saved/);
+  assert.match(mac, /EditorMessage::Saved/);
+  assert.match(winMain, /EditorMessage::Saved/);
+  const hostBridge = fs.readFileSync(path.join(ROOT, 'editor', 'src', 'web', 'services', 'host-bridge.js'), 'utf8');
+  assert.match(hostBridge, /notifySaved\(\)/);
+  assert.match(hostBridge, /fw:saved/);
+  const wb = fs.readFileSync(path.join(ROOT, 'editor', 'src', 'web', 'workbench', 'workbench.js'), 'utf8');
+  assert.match(wb, /host\.notifySaved\(\)/);
+});
+
+// ============================================================
+// 更新通道（「设置 → 应用设置 → 更新设置」）与本地设置接口契约
+// ============================================================
+
+test('更新通道：正式版 / 测试版，默认正式版，按通道过滤版本', () => {
+  const upd = read('update.rs');
+  const server = read('server.rs');
+  // 只有两个通道与默认值（正式版）
+  assert.match(upd, /pub enum UpdateChannel\s*\{[\s\S]{0,300}Stable,[\s\S]{0,200}Beta,/);
+  assert.match(upd, /pub const DEFAULT: UpdateChannel = UpdateChannel::Stable/);
+  assert.match(upd, /"stable" => Some\(UpdateChannel::Stable\)/);
+  assert.match(upd, /"beta" => Some\(UpdateChannel::Beta\)/);
+  // 旧通道已移除
+  assert.doesNotMatch(upd, /UpdateChannel::(Major|Minor)/);
+  assert.doesNotMatch(upd, /"major" => Some\(UpdateChannel::/);
+  assert.doesNotMatch(upd, /"minor" => Some\(UpdateChannel::/);
+  // 策略：版本号按「应用.版本号.修订号」称呼（A.B.C）；
+  // 正式版通道只接收正式版（严格大于当前即更新：修订号更新与版本号更新都收；当前为预发布时同号正式版也收）
+  // 测试版通道放行全部更新
+  assert.match(upd, /pub fn should_update\(current: &Version, candidate: &Version, channel: UpdateChannel\) -> bool/);
+  assert.match(upd, /UpdateChannel::Beta => true/);
+  assert.match(upd, /UpdateChannel::Stable => !candidate\.is_prerelease\(\)/);
+  // 选择发布时带上通道；检测入口从磁盘读取通道
+  assert.match(upd, /pub fn pick_latest_update\([\s\S]{0,120}channel: UpdateChannel/);
+  assert.match(upd, /let settings = load_settings\(state_dir\);/);
+  assert.match(upd, /pick_latest_update\(&current, &releases, settings\.update_channel\)/);
+  // 设置持久化到 state_dir/app-settings.json
+  assert.match(upd, /APP_SETTINGS_FILE: &str = "app-settings\.json"/);
+  assert.match(upd, /pub fn load_settings\(/);
+  assert.match(upd, /pub fn save_settings\(/);
+  // 本地回环接口：/__settings.json（GET 读 / POST 写），需要令牌
+  assert.match(server, /\/__settings\.json/);
+  assert.match(server, /fn serve_settings/);
+  assert.match(upd, /"updateChannel": self\.update_channel\.as_str\(\)/);
+  assert.match(server, /settings\.to_json\(\)/);
+  assert.match(server, /"version": update::CURRENT_VERSION/);
+  assert.match(server, /update::save_settings\(&self\.state_dir, &next\)/);
+  // 两平台宿主都把 state_dir 传给本地服务
+  assert.match(winMain, /ensure_server\(&home_url, &packs, &state_dir\)/);
+  assert.match(mac, /ensure_server\(&home_url, &packs, &state_dir\)/);
+});
+
+// ============================================================
+// 单实例保护 / 手动检查更新 / 托盘提示 / 日志目录（对齐常见桌面应用）
+// ============================================================
+
+test('单实例保护：Windows 命名互斥体 + 激活已有窗口；macOS flock + 激活已有实例', () => {
+  const upd = read('update.rs');
+  // Windows：CreateMutexW + Local\\ 命名互斥体，已有实例时 FindWindowW 找主窗口并 ShowWindow/SetForegroundWindow
+  assert.match(winMain, /CreateMutexW\(None, false, PCWSTR\(name\.as_ptr\(\)\)\)/);
+  assert.match(winMain, /const SINGLE_INSTANCE_MUTEX: &str = "Local\\\\FacesWorld\.SingleInstance"/);
+  assert.match(winMain, /ERROR_ALREADY_EXISTS/);
+  assert.match(winMain, /fn activate_existing_window\(\)/);
+  assert.match(winMain, /FindWindowW\(PCWSTR\(class\.as_ptr\(\)\), PCWSTR::null\(\)\)/);
+  assert.match(winMain, /AllowSetForegroundWindow\(pid\)/);
+  assert.match(winMain, /SetForegroundWindow\(hwnd\)/);
+  // run() 在启动本地服务 / 创建窗口之前就检查
+  const runStart = winMain.indexOf('pub(crate) fn run()');
+  const singleIdx = winMain.indexOf('acquire_single_instance()', runStart);
+  const serverIdx = winMain.indexOf('ensure_server(&home_url, &packs, &state_dir)', runStart);
+  assert.ok(singleIdx > 0 && singleIdx < serverIdx, 'Windows 单实例检查必须在启动本地服务之前');
+  // macOS：flock 文件锁（LOCK_EX|LOCK_NB），已有实例时用 NSRunningApplication 激活
+  assert.match(mac, /libc::flock\(fd, libc::LOCK_EX \| libc::LOCK_NB\)/);
+  assert.match(mac, /fn acquire_single_instance\(\) -> bool/);
+  assert.match(mac, /fn activate_running_instance\(\)/);
+  assert.match(mac, /NSRunningApplication::runningApplicationsWithBundleIdentifier/);
+  assert.match(mac, /activateWithOptions\(opts\)/);
+  assert.match(mac, /if !acquire_single_instance\(\)/);
+  const macRun = mac.indexOf('pub(crate) fn run()');
+  assert.ok(mac.indexOf('acquire_single_instance()', macRun) < mac.indexOf('ensure_server(&home_url, &packs, &state_dir)', macRun), 'macOS 单实例检查必须在启动本地服务之前');
+  // Cargo.toml：macOS 引入 libc + NSRunningApplication 特性
+  const cargo = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
+  assert.match(cargo, /"NSRunningApplication"/);
+  assert.match(cargo, /target\.'cfg\(target_os = "macos"\)'\.dependencies\.libc/);
+  // 共享模块仍可编译（libc 只在 macOS 用）
+  assert.ok(upd.length > 0);
+});
+
+test('手动检查更新：状态可查询、失败有原因、上次安装记录供设置页展示', () => {
+  const upd = read('update.rs');
+  const server = read('server.rs');
+  // 状态类型与字段
+  assert.match(upd, /pub struct UpdateCheck/);
+  assert.match(upd, /pub state: String/);
+  assert.match(upd, /pub fn idle\(\) -> Self/);
+  assert.match(upd, /pub fn checking\(\) -> Self/);
+  assert.match(upd, /pub fn to_json\(&self\) -> Value/);
+  assert.match(upd, /pub fn now_utc_rfc3339\(\) -> String/);
+  // check_update 给出失败原因；check_and_download 保持静默
+  assert.match(upd, /pub fn check_update\(state_dir: &Path\) -> Result<Option<ReadyUpdate>, String>/);
+  assert.match(upd, /无法连接更新服务器/);
+  assert.match(upd, /没有适用于当前平台的安装包/);
+  assert.match(upd, /校验失败/);
+  assert.match(upd, /pub fn check_and_download\(state_dir: &Path\) -> Option<ReadyUpdate>/);
+  // 上次安装记录 last-install.json
+  assert.match(upd, /pub const LAST_INSTALL_FILE: &str = "last-install\.json"/);
+  assert.match(upd, /pub fn last_install_info\(state_dir: &Path\) -> Option<Value>/);
+  assert.match(upd, /installedAt/);
+  // 本地接口
+  assert.match(server, /"\/__update\/check"/);
+  assert.match(server, /"\/__update\/open-log"/);
+  assert.match(server, /fn serve_update_check/);
+  assert.match(server, /fn serve_open_log/);
+  assert.match(server, /pub fn set_update_checker/);
+  assert.match(server, /pub fn set_update_status/);
+  assert.match(server, /pub fn set_log_opener/);
+  assert.match(server, /map\.insert\("update"\.to_string\(\), self\.current_update_status\(\)\.to_json\(\)\)/);
+  assert.match(server, /map\.insert\(\s*"lastInstall"\.to_string\(\),/);
+  assert.match(server, /state == "checking"|state != "checking"/);
+  // 两平台宿主注册回调：后台线程执行 check_update，把结果写回 server，并在有更新时投递到 UI
+  for (const [name, src] of [['Windows', winMain], ['macOS', mac]]) {
+    assert.match(src, /server\.set_update_checker\(Arc::new/, name + ' 应注册手动检查回调');
+    assert.match(src, /update::check_update\(&state_dir\)/, name + ' 回调应调用 check_update');
+    assert.match(src, /server\.set_update_status\(status\)/, name + ' 回调应写回状态');
+    assert.match(src, /"update_available"|state: "update_available"/, name + ' 应有 update_available 状态');
+    assert.match(src, /"up_to_date"|state: "up_to_date"/, name + ' 应有 up_to_date 状态');
+    assert.match(src, /"failed"|state: "failed"/, name + ' 应有 failed 状态');
+    assert.match(src, /server\.set_log_opener\(Arc::new/, name + ' 应注册打开日志回调');
+  }
+  // Windows 用 ShellExecuteW；macOS 用 NSWorkspace.openURL
+  assert.match(winMain, /ShellExecuteW\(/);
+  assert.match(mac, /NSWorkspace::sharedWorkspace\(\)/);
+  assert.match(mac, /ws\.openURL\(&url\)/);
+});
+
+test('托盘：首次最小化到托盘有一次提示；菜单有显示与退出；恢复时激活窗口', () => {
+  // Windows：NIF_INFO 气泡提示只一次；菜单含显示/退出
+  assert.match(winMain, /NIF_INFO/);
+  assert.match(winMain, /NIIF_INFO/);
+  assert.match(winMain, /tray_hint_shown/);
+  assert.match(winMain, /已最小化到托盘/);
+  assert.match(winMain, /显示 Face's World/);
+  assert.match(winMain, /"退出"/);
+  assert.match(winMain, /TRAY_CMD_EXIT/);
+  assert.match(winMain, /AllowSetForegroundWindow\(ASFW_ANY\)/);
+  // macOS：托盘菜单含显示与退出；首次隐藏提示；点击 Dock 图标（Reopen）恢复窗口
+  assert.match(mac, /显示 Face's World/);
+  assert.match(mac, /退出 Face's World/);
+  assert.match(mac, /tray_hint_shown/);
+  assert.match(mac, /requestUserAttention/);
+  assert.match(mac, /Event::Reopen/);
 });

@@ -95,6 +95,13 @@ export async function startWorkbench() {
   // 主动向宿主索要一次主题：它可能在页面加载完成前就推过，那次会丢
   host.requestTheme();
 
+  // 所有未保存改动都已保存（脏文件数归零）时通知宿主。
+  // 自动更新若因未保存改动被暂缓，宿主收到后会重新检查并安装新版。
+  store.add(
+    workbench.onDidChangeDirty(() => {
+      if (workbench.dirtyCount === 0) host.notifySaved();
+    }),
+  );
   // ============================================================
   // 2. 编辑器
   // ============================================================
@@ -512,7 +519,7 @@ export async function startWorkbench() {
   //
   // **必须无条件挂载**，不能放进下面的 __FW_DEV_HOOKS__ 分支里。
   //
-  // 原先 C# 宿主（Program.cs 的 OnFormClosing）读
+  // 原先旧宿主读
   // window.__fwWorkbench.workbench.dirtyCount 来判断"关窗前有没有未保存改动"，
   // 而这个对象只在自测构建（--selfcheck）里存在。生产包里：
   //

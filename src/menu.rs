@@ -1,4 +1,4 @@
-// 跟随主题的自绘弹出菜单（对齐 C# 的 ThemedMenuRenderer / CreateThemedMenu）。
+// 跟随主题的自绘弹出菜单。
 //
 // Win32 原生菜单默认是浅灰系统样式；这里用 owner-draw 菜单项（MFT_OWNERDRAW），
 // 由宿主在 WM_MEASUREITEM / WM_DRAWITEM 里按当前 UiTheme 自己画。

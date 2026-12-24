@@ -17,7 +17,7 @@ import { chromium } from 'playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_ROOT = path.resolve(__dirname, '..', '..', 'facesworld');
-const EXE = path.resolve(__dirname, '..', 'src', 'out', 'FacesWorld.exe');
+const EXE = path.resolve(__dirname, '..', 'target', 'release', 'FacesWorld.exe');
 
 const CDP_PORT = 9666;
 
@@ -89,7 +89,7 @@ function check(name, ok, detail) {
 }
 
 if (!fs.existsSync(EXE)) {
-  console.error('找不到 exe：' + EXE + '\n请先 dotnet publish。');
+  console.error('找不到 exe：' + EXE + '\n请先在仓库根运行 cargo build --release。');
   process.exit(1);
 }
 
@@ -99,7 +99,7 @@ if (!fs.existsSync(EXE)) {
 // 所以测试不能假设里面已经有包。用 examples/sample-mono 作素材，
 // 复制成 _test-pack 再清理，不污染用户的目录。
 const EXAMPLES = path.resolve(__dirname, '..', 'examples', 'sample-mono');
-const packsRoot = path.resolve(__dirname, '..', 'src', 'out', 'resourcepacks');
+const packsRoot = path.resolve(EXE, '..', 'resourcepacks');
 const testPackDir = path.join(packsRoot, '_test-pack');
 
 function installTestPack() {

@@ -7,7 +7,7 @@
 // 运行：
 //   node run-selfcheck.mjs
 //
-// 依赖应用自己的静态服务（见下面 startServer），因此可以脱离 C# 外壳跑。
+// 依赖应用自己的静态服务（见下面 startServer），因此可以脱离 Rust 外壳跑。
 
 import http from 'node:http';
 import fs from 'node:fs';

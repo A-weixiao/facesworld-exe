@@ -1,13 +1,12 @@
 // 诊断日志：写 %LOCALAPPDATA%\FacesWorld\logs\app.log（Windows）或
 // ~/Library/Logs/FacesWorld/app.log（macOS），滚动保留 4 个文件。
 //
-// 与 C# 版 Log.cs 的行为一致：任何失败路径都留下痕迹，日志不写令牌与文件内容。
+// 任何失败路径都留下痕迹，日志不写令牌与文件内容。
 
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 static GATE: Mutex<()> = Mutex::new(());
 static mut FILE_DISABLED: bool = false;
@@ -45,6 +44,7 @@ fn stamp() -> String {
 /// 非 Windows 平台（macOS）：按 UTC 时间输出 ISO-8601 风格时间戳，带毫秒。
 #[cfg(not(windows))]
 fn stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = now.as_secs();
     let millis = now.subsec_millis();

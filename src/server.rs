@@ -1,9 +1,14 @@
-// Face's World 编辑器 —— 本地资源服务与接口转发（Rust 版，行为对齐 src/EditorServer.cs）
+// Face's World 编辑器 —— 本地资源服务与接口转发
 //
 // 只监听 127.0.0.1 的随机端口：
 //   GET /__editor/...   内嵌编辑器资源（不落盘，不需要令牌）
 //   GET /__packs.json   资源包清单（需要令牌；顺带触发重新扫描）
 //   GET /__packs/...    资源包内文件（需要令牌）
+//   GET /__settings.json   应用设置 + 当前应用版本 + 更新状态 + 上次安装信息（需要令牌；站点端「应用设置」据此判断是否显示）
+//   POST /__settings.json  保存应用设置（需要令牌；部分更新：updateChannel / minimizeToTray / autoStart）
+//   POST /__update/check   手动检查更新（需要令牌；宿主注册检查回调后立即返回检查中，结果通过 GET /__settings.json 的 update 字段查询）
+//   POST /__update/open-log 打开日志目录（需要令牌；宿主注册打开回调）
+//   GET  /__update/check   读取最近一次检查状态（需要令牌）
 //   *   /api/...        反向代理到线上站点，带代理自己的会话 Cookie（需要令牌）
 //   *   其他路径        302 重定向到线上站点
 //
@@ -18,12 +23,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::Sha256;
 use sha2::Digest;
 
 use crate::log;
 use crate::packs::ResourcePackStore;
+use crate::update::{self, AppSettings, UpdateChannel};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
@@ -40,6 +46,19 @@ pub struct EditorServer {
     pub port: u16,
     pub token: String,
     packs: Arc<ResourcePackStore>,
+    /// 应用状态目录（app-settings.json 所在处）。
+    state_dir: std::path::PathBuf,
+    /// 当前应用设置的内存副本，与磁盘上的 app-settings.json 保持同步。
+    settings: Mutex<AppSettings>,
+    /// 设置保存成功后的通知（由宿主注册）：参数是保存后的完整设置。
+    /// 宿主用它把 minimizeToTray 落到托盘行为、把 autoStart 落到系统自启登记。
+    settings_listener: Mutex<Option<Arc<dyn Fn(&AppSettings) + Send + Sync>>>,
+    /// 「检查更新」的当前状态（由宿主在手动检查时更新；GET /__settings.json 的 update 字段）。
+    update_status: Mutex<update::UpdateCheck>,
+    /// 手动检查更新的回调（由宿主注册：启动后台线程执行检查，完成后把状态写回 update_status）。
+    update_checker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// 「打开日志目录」的回调（由宿主注册；平台相关：Windows ShellExecuteW / macOS open）。
+    log_opener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     assets: HashMap<String, EmbeddedAsset>,
     cookies: Mutex<Vec<(String, String)>>,
     http: reqwest::blocking::Client,
@@ -47,10 +66,14 @@ pub struct EditorServer {
 }
 
 impl EditorServer {
-    pub fn new(site_origin: &str, packs: Arc<ResourcePackStore>) -> Result<Arc<Self>, String> {
+    pub fn new(
+        site_origin: &str,
+        packs: Arc<ResourcePackStore>,
+        state_dir: &std::path::Path,
+    ) -> Result<Arc<Self>, String> {
         let origin = site_origin.trim_end_matches('/').to_string();
 
-        // 与 C# 版一样：先由系统分配一个空闲端口，再让监听器绑定它。
+        // 先由系统分配一个空闲端口，再让监听器绑定它。
         let port = {
             let probe = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
             probe.local_addr().map_err(|e| e.to_string())?.port()
@@ -89,6 +112,12 @@ impl EditorServer {
             port: actual_port,
             token: token_hex,
             packs,
+            state_dir: state_dir.to_path_buf(),
+            settings: Mutex::new(update::load_settings(state_dir)),
+            settings_listener: Mutex::new(None),
+            update_status: Mutex::new(update::UpdateCheck::idle()),
+            update_checker: Mutex::new(None),
+            log_opener: Mutex::new(None),
             assets,
             cookies: Mutex::new(Vec::new()),
             http,
@@ -103,6 +132,37 @@ impl EditorServer {
 
         log::info(&format!("本地服务已启动：http://127.0.0.1:{}/__editor/", actual_port));
         Ok(server)
+    }
+
+    /// 注册「应用设置已保存」的监听（宿主在启动时调用一次）。返回的是保存后的完整设置。
+    pub fn set_settings_listener(&self, listener: Arc<dyn Fn(&AppSettings) + Send + Sync>) {
+        *self.settings_listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(listener);
+    }
+
+    /// 当前应用设置的内存副本（与磁盘一致）。
+    pub fn current_settings(&self) -> AppSettings {
+        self.settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// 注册「手动检查更新」的执行回调（宿主在启动时调用一次）。
+    /// 回调由宿主在后台线程执行：把状态置为 checking → 检查并下载 → 更新为 up_to_date / update_available / failed。
+    pub fn set_update_checker(&self, checker: Arc<dyn Fn() + Send + Sync>) {
+        *self.update_checker.lock().unwrap_or_else(|p| p.into_inner()) = Some(checker);
+    }
+
+    /// 更新最近一次「检查更新」状态（宿主在检查开始 / 完成时调用；失败原因等已由宿主整理成用户可读文本）。
+    pub fn set_update_status(&self, status: update::UpdateCheck) {
+        *self.update_status.lock().unwrap_or_else(|p| p.into_inner()) = status;
+    }
+
+    /// 当前「检查更新」状态。
+    pub fn current_update_status(&self) -> update::UpdateCheck {
+        self.update_status.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// 注册「打开日志目录」的回调（宿主在启动时调用一次）。
+    pub fn set_log_opener(&self, opener: Arc<dyn Fn() + Send + Sync>) {
+        *self.log_opener.lock().unwrap_or_else(|p| p.into_inner()) = Some(opener);
     }
 
     /// 把站点会话 Cookie 同步进代理（先清空再写入，语义是"当前会话快照"）。
@@ -211,6 +271,19 @@ impl EditorServer {
             return self.serve_packs_manifest(origin.as_deref(), out);
         }
 
+        // 应用设置：站点端「设置 → 应用设置」读写更新通道；同时下发当前应用版本与更新状态
+        if path.eq_ignore_ascii_case("/__settings.json") {
+            return self.serve_settings(method, &req.body, origin.as_deref(), out);
+        }
+
+        // 手动检查更新 / 读取检查状态 / 打开日志目录
+        if path.eq_ignore_ascii_case("/__update/check") {
+            return self.serve_update_check(method, origin.as_deref(), out);
+        }
+        if path.eq_ignore_ascii_case("/__update/open-log") {
+            return self.serve_open_log(method, origin.as_deref(), out);
+        }
+
         if path.len() >= PACKS_PREFIX.len()
             && path[..PACKS_PREFIX.len()].eq_ignore_ascii_case(PACKS_PREFIX)
         {
@@ -297,12 +370,182 @@ impl EditorServer {
                 })
             })
             .collect();
-        let body = serde_json::to_string_pretty(&json!({ "host": "app", "packs": list }))
+        let body = serde_json::to_string_pretty(&json!({
+            "host": "app",
+            "version": update::CURRENT_VERSION,
+            "packs": list
+        }))
             .unwrap_or_else(|_| "{\"host\":\"app\",\"packs\":[]}".to_string());
         let mut headers = cors_headers(origin);
         headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         headers.push(("X-Content-Type-Options".to_string(), "nosniff".to_string()));
         write_response(out, 200, "application/json; charset=utf-8", &headers, body.as_bytes())
+    }
+
+    /// GET  /__settings.json → { host, version, updateChannel, minimizeToTray, autoStart }
+    /// POST /__settings.json { 任意字段子集 } → 同上（保存后的值）
+    ///
+    /// POST 是**部分更新**：只改请求里出现的字段，没出现的保持原值。
+    /// 每个出现的字段都要类型与取值正确，否则整次请求 400、什么都不改。
+    fn serve_settings(
+        &self,
+        method: &str,
+        body: &[u8],
+        origin: Option<&str>,
+        out: &mut TcpStream,
+    ) -> std::io::Result<()> {
+        if method == "POST" {
+            let parsed = match serde_json::from_slice::<serde_json::Value>(body) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    return write_json(
+                        out,
+                        400,
+                        origin,
+                        &json!({ "error": "请求格式错误" }),
+                    );
+                }
+            };
+            let obj = parsed.as_object().expect("checked is_object");
+            // 先算出完整的新设置（在锁外），任何一个字段非法都直接拒绝
+            let mut next = self.current_settings();
+            let mut changed: Vec<String> = Vec::new();
+            if let Some(v) = obj.get("updateChannel") {
+                let raw = v.as_str().unwrap_or("");
+                let Some(channel) = UpdateChannel::parse(raw) else {
+                    return write_json(
+                        out,
+                        400,
+                        origin,
+                        &json!({ "error": "无效的更新设置", "updateChannel": raw }),
+                    );
+                };
+                if channel != next.update_channel {
+                    next.update_channel = channel;
+                    changed.push(format!("更新通道 = {}", channel.as_str()));
+                }
+            }
+            if let Some(v) = obj.get("minimizeToTray") {
+                let Some(b) = v.as_bool() else {
+                    return write_json(
+                        out,
+                        400,
+                        origin,
+                        &json!({ "error": "无效的托盘设置", "minimizeToTray": v }),
+                    );
+                };
+                if b != next.minimize_to_tray {
+                    next.minimize_to_tray = b;
+                    changed.push(format!("最小化到托盘 = {}", b));
+                }
+            }
+            if let Some(v) = obj.get("autoStart") {
+                let Some(b) = v.as_bool() else {
+                    return write_json(
+                        out,
+                        400,
+                        origin,
+                        &json!({ "error": "无效的开机自启设置", "autoStart": v }),
+                    );
+                };
+                if b != next.auto_start {
+                    next.auto_start = b;
+                    changed.push(format!("开机自启 = {}", b));
+                }
+            }
+            // 未知字段忽略（前向兼容：站点端先上了新开关、旧应用不认时不会把整次保存打坏）
+            let mut guard = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = update::save_settings(&self.state_dir, &next) {
+                log::warn(&format!("保存应用设置失败：{}", e));
+                return write_json(out, 500, origin, &json!({ "error": "保存失败" }));
+            }
+            *guard = next.clone();
+            drop(guard);
+            if changed.is_empty() {
+                log::info("应用设置已保存（无变化）");
+            } else {
+                log::info(&format!("应用设置已更新：{}", changed.join("，")));
+            }
+            // 通知宿主把新设置落到系统（托盘行为 / 开机自启登记）。监听器内部只做轻量操作。
+            let listener = self
+                .settings_listener
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(cb) = listener {
+                cb(&next);
+            }
+        } else if method != "GET" {
+            return write_json(out, 405, origin, &json!({ "error": "不支持的请求方法" }));
+        }
+        let settings = self.current_settings();
+        let mut body = settings.to_json();
+        if let Some(map) = body.as_object_mut() {
+            map.insert("host".to_string(), json!("app"));
+            map.insert("version".to_string(), json!(update::CURRENT_VERSION));
+            // 更新状态（手动检查用）与上次安装记录（更新后验证用）
+            map.insert("update".to_string(), self.current_update_status().to_json());
+            map.insert(
+                "lastInstall".to_string(),
+                update::last_install_info(&self.state_dir).unwrap_or(Value::Null),
+            );
+        }
+        write_json(out, 200, origin, &body)
+    }
+
+    /// POST /__update/check：触发一次手动检查更新（需要令牌；仅 POST）。
+    /// 立即返回 202 + { state: "checking" }；宿主注册了检查回调时由回调在后台执行，
+    /// 完成后把状态写回（update_available / up_to_date / failed），站点端轮询 GET /__settings.json 的 update 字段。
+    /// 未注册回调（如仅本地服务单测）时返回 501。
+    fn serve_update_check(
+        &self,
+        method: &str,
+        origin: Option<&str>,
+        out: &mut TcpStream,
+    ) -> std::io::Result<()> {
+        if method != "POST" {
+            if method == "GET" {
+                return write_json(out, 200, origin, &self.current_update_status().to_json());
+            }
+            return write_json(out, 405, origin, &json!({ "error": "不支持的请求方法" }));
+        }
+        let checker = self
+            .update_checker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(checker) = checker else {
+            return write_json(out, 501, origin, &json!({ "error": "当前宿主不支持手动检查更新" }));
+        };
+        // 已在检查中：不重复触发，直接返回当前状态
+        let state = self.current_update_status().state;
+        if state != "checking" {
+            self.set_update_status(update::UpdateCheck::checking());
+            checker();
+        }
+        write_json(out, 202, origin, &self.current_update_status().to_json())
+    }
+
+    /// POST /__update/open-log：打开日志目录（需要令牌；仅 POST）。
+    fn serve_open_log(
+        &self,
+        method: &str,
+        origin: Option<&str>,
+        out: &mut TcpStream,
+    ) -> std::io::Result<()> {
+        if method != "POST" {
+            return write_json(out, 405, origin, &json!({ "error": "不支持的请求方法" }));
+        }
+        let opener = self
+            .log_opener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(opener) = opener else {
+            return write_json(out, 501, origin, &json!({ "error": "当前宿主不支持打开日志目录" }));
+        };
+        opener();
+        write_json(out, 200, origin, &json!({ "ok": true }))
     }
 
     fn serve_pack_file(&self, rel: &str, origin: Option<&str>, out: &mut TcpStream) -> std::io::Result<()> {
@@ -477,6 +720,20 @@ fn cors_headers(origin: Option<&str>) -> Vec<(String, String)> {
     }
     h.push(("Vary".to_string(), "Origin".to_string()));
     h
+}
+
+/// 写 JSON 响应（本地应用接口用：带 CORS、no-store、nosniff）。
+fn write_json(
+    out: &mut TcpStream,
+    status: u16,
+    origin: Option<&str>,
+    value: &serde_json::Value,
+) -> std::io::Result<()> {
+    let body = value.to_string();
+    let mut headers = cors_headers(origin);
+    headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    headers.push(("X-Content-Type-Options".to_string(), "nosniff".to_string()));
+    write_response(out, status, "application/json; charset=utf-8", &headers, body.as_bytes())
 }
 
 fn strip_domain(set_cookie: &str) -> String {
@@ -759,7 +1016,7 @@ mod tests {
     #[test]
     fn embedded_editor_assets_are_present() {
         // dist 存在时（已 npm run build），内嵌资源表必须包含入口与三个 Worker
-        if std::path::Path::new("../editor/src/dist/index.html").is_file() {
+        if std::path::Path::new("editor/src/dist/index.html").is_file() {
             let keys: Vec<&str> = EMBEDDED_ASSETS.iter().map(|(k, _)| *k).collect();
             for need in ["index.html", "app.js", "app.css", "ui.css", "worker/css.js", "worker/editor.js", "worker/html.js"] {
                 assert!(keys.contains(&need), "missing embedded asset {need}");
@@ -774,4 +1031,258 @@ mod tests {
         assert_eq!(h.len(), 12);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
     }
+
+    // ---------- 应用设置接口（站点端「设置 → 应用设置」用） ----------
+
+    fn http_call(port: u16, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+        use std::io::{Read as _, Write as _};
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect local server");
+        let token_line = match token {
+            Some(t) => format!("X-FW-Token: {}\r\n", t),
+            None => String::new(),
+        };
+        let req = format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method,
+            path,
+            token_line,
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let status: u16 = resp
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = resp.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+        (status, body)
+    }
+
+    fn test_server(dir: &std::path::Path) -> Arc<EditorServer> {
+        let packs = Arc::new(ResourcePackStore::with_cache_dir(dir, dir.join("cache")));
+        EditorServer::new("https://facesworld.gn0.cc", packs, dir).expect("start local server")
+    }
+
+    #[test]
+    fn settings_endpoint_requires_token_and_reports_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = test_server(dir.path());
+        // 无令牌：403，且不泄露任何设置
+        let (status, body) = http_call(srv.port, "GET", "/__settings.json", None, "");
+        assert_eq!(status, 403);
+        assert!(!body.contains("updateChannel"));
+        // 有令牌：返回 host / version / updateChannel（默认 stable）
+        let (status, body) = http_call(srv.port, "GET", "/__settings.json", Some(&srv.token), "");
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["host"], "app");
+        assert_eq!(v["version"], update::CURRENT_VERSION);
+        assert_eq!(v["updateChannel"], "stable");
+        // 两个新开关默认关闭
+        assert_eq!(v["minimizeToTray"], false);
+        assert_eq!(v["autoStart"], false);
+        // 资源包清单同样带上应用版本（站点端据此判断版本 >= 1.1.0）
+        let (status, body) = http_call(srv.port, "GET", "/__packs.json", Some(&srv.token), "");
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["host"], "app");
+        assert_eq!(v["version"], update::CURRENT_VERSION);
+    }
+
+    #[test]
+    fn settings_endpoint_saves_channel_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = test_server(dir.path());
+        let token = srv.token.clone();
+        // 保存合法通道
+        let (status, body) = http_call(
+            srv.port,
+            "POST",
+            "/__settings.json",
+            Some(&token),
+            r#"{"updateChannel":"stable"}"#,
+        );
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["updateChannel"], "stable");
+        assert_eq!(v["version"], update::CURRENT_VERSION);
+        // 落盘：磁盘上的 app-settings.json 同步更新
+        assert_eq!(update::load_settings(dir.path()).update_channel, update::UpdateChannel::Stable);
+        // 再读回
+        let (status, body) = http_call(srv.port, "GET", "/__settings.json", Some(&token), "");
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["updateChannel"], "stable");
+        // 非法值 / 已废弃的旧通道值（major / minor）/ 非法 JSON：400，原值不变
+        let (status, _) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"updateChannel":"nightly"}"#);
+        assert_eq!(status, 400);
+        for old in ["major", "minor"] {
+            let body = format!(r#"{{"updateChannel":"{}"}}"#, old);
+            let (status, _) = http_call(srv.port, "POST", "/__settings.json", Some(&token), &body);
+            assert_eq!(status, 400, "old channel value {} should be rejected", old);
+        }
+        let (status, _) = http_call(srv.port, "POST", "/__settings.json", Some(&token), "{oops");
+        assert_eq!(status, 400);
+        assert_eq!(update::load_settings(dir.path()).update_channel, update::UpdateChannel::Stable);
+        // 无令牌写入：403，磁盘不变
+        let (status, _) = http_call(srv.port, "POST", "/__settings.json", None, r#"{"updateChannel":"beta"}"#);
+        assert_eq!(status, 403);
+        assert_eq!(update::load_settings(dir.path()).update_channel, update::UpdateChannel::Stable);
+        // 保存 beta 后生效
+        let (status, body) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"updateChannel":"beta"}"#);
+        assert_eq!(status, 200);
+        assert!(body.contains("\"beta\""));
+        assert_eq!(update::load_settings(dir.path()).update_channel, update::UpdateChannel::Beta);
+        // 不支持的方法
+        let (status, _) = http_call(srv.port, "PUT", "/__settings.json", Some(&token), "");
+        assert_eq!(status, 405);
+    }
+
+    #[test]
+    fn settings_endpoint_partial_update_and_listener() {
+        use std::sync::Mutex as StdMutex;
+        let dir = tempfile::tempdir().unwrap();
+        let srv = test_server(dir.path());
+        let token = srv.token.clone();
+        // 记录监听器收到的每次保存结果
+        let seen: Arc<StdMutex<Vec<AppSettings>>> = Arc::new(StdMutex::new(Vec::new()));
+        let seen_cb = seen.clone();
+        srv.set_settings_listener(Arc::new(move |s: &AppSettings| {
+            seen_cb.lock().unwrap().push(s.clone());
+        }));
+
+        // 只开托盘最小化：其它字段保持默认
+        let (status, body) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"minimizeToTray":true}"#);
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["minimizeToTray"], true);
+        assert_eq!(v["autoStart"], false);
+        assert_eq!(v["updateChannel"], "stable");
+
+        // 再开开机自启：托盘最小化与通道都保留
+        let (status, body) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"autoStart":true}"#);
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["minimizeToTray"], true);
+        assert_eq!(v["autoStart"], true);
+        assert_eq!(v["updateChannel"], "stable");
+
+        // 改通道：两个开关不受影响
+        let (status, body) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"updateChannel":"beta"}"#);
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["updateChannel"], "beta");
+        assert_eq!(v["minimizeToTray"], true);
+        assert_eq!(v["autoStart"], true);
+
+        // 类型错误 / 未知值：400，且任何字段都不改
+        for bad in [
+            r#"{"autoStart":"true"}"#,
+            r#"{"minimizeToTray":1}"#,
+            r#"{"minimizeToTray":false,"autoStart":"yes"}"#,
+            r#"{"updateChannel":"nightly","minimizeToTray":false}"#,
+            r#"[true]"#,
+            r#""autoStart""#,
+        ] {
+            let (status, _) = http_call(srv.port, "POST", "/__settings.json", Some(&token), bad);
+            assert_eq!(status, 400, "bad body accepted: {}", bad);
+        }
+        let on_disk = update::load_settings(dir.path());
+        assert_eq!(on_disk.update_channel, update::UpdateChannel::Beta);
+        assert!(on_disk.minimize_to_tray);
+        assert!(on_disk.auto_start);
+
+        // 未知字段忽略，已知字段照常保存
+        let (status, body) = http_call(srv.port, "POST", "/__settings.json", Some(&token), r#"{"futureFlag":123,"autoStart":false}"#);
+        assert_eq!(status, 200, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["autoStart"], false);
+        assert_eq!(v["minimizeToTray"], true);
+
+        // 监听器只收到成功保存的结果，且每次都是完整设置
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 4, "listener calls: {:?}", calls);
+        assert!(calls[0].minimize_to_tray && !calls[0].auto_start);
+        assert!(calls[1].minimize_to_tray && calls[1].auto_start);
+        assert_eq!(calls[2].update_channel, update::UpdateChannel::Beta);
+        assert!(calls[3].minimize_to_tray && !calls[3].auto_start);
+        assert_eq!(calls[3].update_channel, update::UpdateChannel::Beta);
+    }
+    #[test]
+    fn update_endpoints_require_token_and_report_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = test_server(dir.path());
+        let token = srv.token.clone();
+        // 无令牌：403
+        let (status, _) = http_call(srv.port, "POST", "/__update/check", None, "");
+        assert_eq!(status, 403);
+        let (status, _) = http_call(srv.port, "POST", "/__update/open-log", None, "");
+        assert_eq!(status, 403);
+        // 未注册回调：501
+        let (status, _) = http_call(srv.port, "POST", "/__update/check", Some(&token), "");
+        assert_eq!(status, 501);
+        let (status, _) = http_call(srv.port, "POST", "/__update/open-log", Some(&token), "");
+        assert_eq!(status, 501);
+        // 注册回调后：202 + checking；回调只触发一次（检查中不重复触发）
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls2 = calls.clone();
+        srv.set_update_checker(Arc::new(move || {
+            calls2.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (status, body) = http_call(srv.port, "POST", "/__update/check", Some(&token), "");
+        assert_eq!(status, 202, "body={}", body);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["state"], "checking");
+        assert_eq!(v["current"], update::CURRENT_VERSION);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // GET /__update/check 与 GET /__settings.json 的 update 字段都能读到状态
+        let (status, body) = http_call(srv.port, "GET", "/__update/check", Some(&token), "");
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["state"], "checking");
+        let (status, body) = http_call(srv.port, "GET", "/__settings.json", Some(&token), "");
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["update"]["state"], "checking");
+        assert!(v.get("lastInstall").is_some());
+        // 宿主完成后写入状态：up_to_date / update_available / failed 都原样返回
+        for (state, latest, error) in [
+            ("up_to_date", None, None),
+            ("update_available", Some("1.2.0"), None),
+            ("failed", None, Some("无法连接更新服务器")),
+        ] {
+            srv.set_update_status(update::UpdateCheck {
+                state: state.to_string(),
+                current: update::CURRENT_VERSION.to_string(),
+                latest: latest.map(|s| s.to_string()),
+                error: error.map(|s| s.to_string()),
+                checked_at: Some("2026-12-24T12:00:00Z".to_string()),
+            });
+            let (status, body) = http_call(srv.port, "GET", "/__update/check", Some(&token), "");
+            assert_eq!(status, 200);
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["state"], state);
+            assert_eq!(v["latest"], latest.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null));
+            assert_eq!(v["error"], error.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null));
+            assert_eq!(v["checkedAt"], "2026-12-24T12:00:00Z");
+        }
+        // 打开日志：注册回调后 200 且回调被调用
+        let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let opened2 = opened.clone();
+        srv.set_log_opener(Arc::new(move || {
+            opened2.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (status, body) = http_call(srv.port, "POST", "/__update/open-log", Some(&token), "");
+        assert_eq!(status, 200, "body={}", body);
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        // 方法限制
+        let (status, _) = http_call(srv.port, "GET", "/__update/open-log", Some(&token), "");
+        assert_eq!(status, 405);
+        let (status, _) = http_call(srv.port, "DELETE", "/__update/check", Some(&token), "");
+        assert_eq!(status, 405);
+    }
+
 }

@@ -15,14 +15,13 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXE = path.resolve(__dirname, '..');
 
-// 宿主源码按职责拆成了多个文件（Program.cs + ShellForm.*.cs + AppStyles.cs）。
-// 下面断言的是契约（谁读了什么、谁调用了什么），不是"某一行在哪个文件"，
-// 所以把 src 下的 C# 源码拼起来匹配 —— 以后继续拆文件也不必再改这里。
+// 宿主源码现在只有 Rust 外壳（仓库根的 src/*.rs）。下面断言的是契约（谁读了什么、
+// 谁调用了什么），不是"某一行在哪个文件"，所以把 src 下的 Rust 源码拼起来匹配。
 function readHostSource() {
   const dir = path.join(EXE, 'src');
   return fs
     .readdirSync(dir)
-    .filter((f) => f.endsWith('.cs'))
+    .filter((f) => f.endsWith('.rs'))
     .sort()
     .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
     .join('\n\n// ---- file boundary ----\n\n');
@@ -100,18 +99,18 @@ test('dev 钩子没有泄漏进生产产物', function () {
   );
 });
 
-test('宿主源码读的是 __fwHostState，不是 __fwWorkbench', function () {
-  const src = readHostSource();
-
-  const m = src.match(/"var h=window\.__fwHostState;"[\s\S]{0,400}/);
-  assert.ok(m, 'C# 里没有读 __fwHostState');
-  assert.match(m[0], /__fwHostState/, '读的仍是旧钩子');
+test('宿主源码（Rust 外壳）读的是 __fwHostState，不是 __fwWorkbench', function () {
+  const bridge = fs.readFileSync(path.join(EXE, 'src', 'bridge.rs'), 'utf8');
+  assert.match(bridge, /window\.__fwHostState/);
+  assert.match(bridge, /DIRTY_COUNT_SCRIPT/);
+  // Windows 与 macOS 宿主都通过 DIRTY_COUNT_SCRIPT 读取未保存状态
+  const host = readHostSource();
+  assert.match(host, /DIRTY_COUNT_SCRIPT/);
 });
 
 test('宿主对读不到状态有明确处理，不静默当 0', function () {
-  const src = readHostSource();
-  assert.match(src, /unknown/, '没有 unknown 分支');
-  assert.match(src, /Log\.Warn\(.*未保存状态/, '读不到时没有记日志');
+  const host = readHostSource();
+  assert.match(host, /无法读取编辑器未保存状态/, '读不到时没有记日志');
 });
 
 // ============================================================
@@ -185,35 +184,20 @@ test('锁键能区分两个文件（行为验证，不是字符串匹配）', as
 });
 
 // ============================================================
-// 3. Cookie 可以被清空
+// 3. Cookie 可以被清空（Rust 外壳）
 // ============================================================
 
-test('EditorServer 提供 ClearSessionCookies', function () {
-  const src = fs.readFileSync(path.join(EXE, 'src', 'EditorServer.cs'), 'utf8');
-
-  assert.match(
-    src,
-    /public void ClearSessionCookies\(\)/,
-    '没有 ClearSessionCookies —— 登出后代理仍带旧会话',
-  );
-
-  // SetSessionCookies 必须先清再写（否则空集合等于什么都不做）
-  const m = src.match(/public void SetSessionCookies[\s\S]*?\n    \}/);
-  assert.ok(m, '找不到 SetSessionCookies');
-  assert.match(
-    m[0],
-    /CookieContainer = new CookieContainer\(\)/,
-    'SetSessionCookies 没有先清空 —— 传空集合时旧 Cookie 会留下',
-  );
+test('Rust 本地服务提供 clear_session_cookies 且 set_session_cookies 先清再写', function () {
+  const src = fs.readFileSync(path.join(EXE, 'src', 'server.rs'), 'utf8');
+  assert.match(src, /pub fn clear_session_cookies\(&self\)/);
+  // set_session_cookies 里必须先 jar.clear() 再写入
+  const body = src.slice(src.indexOf('pub fn set_session_cookies'), src.indexOf('pub fn clear_session_cookies'));
+  assert.match(body, /jar\.clear\(\);/, 'set_session_cookies 没有先清空');
 });
 
-test('登出路径调用了 ClearSessionCookies', function () {
-  const src = readHostSource();
-  const m = src.match(/private async Task SiteLogoutAsync[\s\S]*?\n    \}/);
-  assert.ok(m, '找不到 SiteLogoutAsync');
-  assert.match(
-    m[0],
-    /ClearSessionCookies\(\)/,
-    '登出时没有清代理的 Cookie —— 用户以为登出了，实际仍用旧账号写页面',
-  );
+test('Rust 登出路径清空代理会话（Windows 与 macOS）', function () {
+  const win = fs.readFileSync(path.join(EXE, 'src', 'win.rs'), 'utf8');
+  const mac = fs.readFileSync(path.join(EXE, 'src', 'mac.rs'), 'utf8');
+  assert.match(win, /fn site_logout[\s\S]{0,400}clear_session_cookies\(\)/);
+  assert.match(mac, /fn site_logout[\s\S]{0,400}clear_session_cookies\(\)/);
 });

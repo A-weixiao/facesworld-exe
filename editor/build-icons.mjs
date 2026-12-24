@@ -53,7 +53,7 @@ const TARGETS = [
   // ---- 应用 ----
   // exe 图标：Windows 会在不同位置用不同尺寸，多尺寸能避免模糊
   {
-    dest: path.join(WORKSPACE, 'facesworld-pc', 'src', 'app.ico'),
+    dest: path.join(__dirname, '..', 'src', 'appicon.ico'),
     kind: 'ico',
     icoSizes: [16, 24, 32, 48, 64, 128, 256],
   },
@@ -296,7 +296,7 @@ async function main() {
 
   if (built > 0) {
     console.log(
-      '\n注意：exe 的图标是编译期嵌入的，换图标后要重新 dotnet publish。',
+      '\n注意：窗口图标是编译期嵌入的（include_bytes!），换图标后要重新 cargo build --release。',
     );
   }
 }

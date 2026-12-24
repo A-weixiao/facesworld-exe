@@ -24,8 +24,11 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::sel;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication, NSApplicationActivationOptions,
+    NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSRunningApplication, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
+use objc2_foundation::NSURL;
 use objc2_foundation::NSString;
 use serde::{Deserialize, Serialize};
 use tao::dpi::{LogicalPosition, LogicalSize};
@@ -48,6 +51,8 @@ use crate::log;
 use crate::packs::{local_app_data, ResourcePackStore};
 use crate::server::EditorServer;
 use crate::theme::{parse_color, UiTheme};
+use crate::update;
+use crate::autostart;
 
 const HOME_URL: &str = "https://facesworld.gn0.cc";
 
@@ -106,8 +111,8 @@ fn load_state(path: &PathBuf) -> SavedWindow {
         .unwrap_or_default()
 }
 
-fn ensure_server(home_url: &str, packs: &Arc<ResourcePackStore>) -> Option<Arc<EditorServer>> {
-    match EditorServer::new(home_url, packs.clone()) {
+fn ensure_server(home_url: &str, packs: &Arc<ResourcePackStore>, state_dir: &PathBuf) -> Option<Arc<EditorServer>> {
+    match EditorServer::new(home_url, packs.clone(), state_dir) {
         Ok(s) => Some(s),
         Err(e) => {
             log::error("本地服务启动失败", &e);
@@ -228,6 +233,19 @@ struct App {
     close_check_running: bool,
     modifiers: ModifiersState,
     last_fullscreen_toggle: Instant,
+    /// 已经下载并校验通过、等待安装的更新（有未保存改动时先挂起，等用户保存后再装）。
+    pending_update: Option<update::ReadyUpdate>,
+
+    /// 菜单栏（状态栏）图标：仅在「最小化到托盘」开启时创建，关闭时移除。
+    tray_item: Option<objc2::rc::Retained<NSStatusItem>>,
+    /// 菜单栏菜单的目标对象（强引用持有，避免被提前释放）。
+    tray_target: Option<objc2::rc::Retained<TrayTarget>>,
+    /// 应用设置里的「最小化到托盘」（macOS 上是「关闭窗口时留在菜单栏」）。
+    minimize_to_tray: bool,
+    /// 启动时同步过的开机自启状态（用于只在设置变化时重写 LaunchAgent）。
+    startup_auto_start: bool,
+    /// 是否已经给过「已最小化到托盘」的一次性提示。
+    tray_hint_shown: bool,
 }
 
 /// 投递到 UI 线程（tao 事件循环）的任务。
@@ -424,6 +442,7 @@ impl App {
                     EditorMessage::NeedTheme => post_ui(&proxy, |app| app.push_theme_to_editor()),
                     EditorMessage::OpenSiteAuth(mode) => post_ui(&proxy, move |app| app.site_auth(mode)),
                     EditorMessage::SiteLogout => post_ui(&proxy, |app| app.site_logout()),
+                    EditorMessage::Saved => post_ui(&proxy, |app| app.on_editor_saved()),
                     EditorMessage::Ignored => {}
                 }
             })
@@ -772,6 +791,233 @@ impl App {
             _ => {}
         }
     }
+
+    // ---------- 自动更新 ----------
+
+    /// 后台线程下载并校验通过后，在 UI 线程调用。
+    fn on_update_ready(&mut self, ready: update::ReadyUpdate) {
+        log::info(&format!(
+            "自动更新：{} 已下载并校验通过（{}），准备安装",
+            ready.version, ready.asset_name
+        ));
+        self.pending_update = Some(ready);
+        self.try_install_pending_update();
+    }
+
+    /// 尝试立即安装已就绪的更新；若编辑器有未保存改动则暂不安装，等保存后再装。
+    fn try_install_pending_update(&mut self) {
+        let Some(ed) = &self.editor else {
+            self.install_pending_update_now();
+            return;
+        };
+        let proxy = self.proxy();
+        let _ = ed.webview.evaluate_script_with_callback(DIRTY_COUNT_SCRIPT, move |raw| {
+            let text = raw.trim().trim_matches('"').to_string();
+            post_ui(&proxy, move |app| {
+                let dirty: i64 = if text == "unknown" || text.is_empty() {
+                    log::warn("无法读取编辑器未保存状态（__fwHostState 不可用），按无改动处理");
+                    0
+                } else {
+                    text.parse().unwrap_or(0)
+                };
+                if dirty > 0 {
+                    log::info(&format!(
+                        "自动更新：编辑器还有 {} 个未保存文件，暂缓安装，等待保存后再更新",
+                        dirty
+                    ));
+                    return;
+                }
+                app.install_pending_update_now();
+            });
+        });
+    }
+
+    /// 真正执行安装：写标记、启动平台更新器，然后退出当前进程。
+    fn install_pending_update_now(&mut self) {
+        let Some(ready) = self.pending_update.take() else { return };
+        update::mark_install_started(&self.state_dir, &ready);
+        #[cfg(target_os = "macos")]
+        {
+            match update::launch_mac_updater(&ready.path) {
+                Ok(()) => {
+                    log::info(&format!("自动更新：已启动更新脚本替换 .app（{}），当前进程退出", ready.asset_name));
+                    self.save_state();
+                    log::info("FacesWorld Rust（macOS）退出（自动更新）");
+                    // 给更新脚本留出启动时间，然后退出；脚本会等旧进程退出后再替换 .app 并重新打开
+                    std::thread::sleep(Duration::from_millis(800));
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    log::warn(&format!("自动更新安装失败（忽略）：{}", e));
+                }
+            }
+        }
+    }
+
+    /// 编辑器报告「保存完成」时调用：如果之前因未保存改动暂缓了更新，现在安装。
+    fn on_editor_saved(&mut self) {
+        if self.pending_update.is_some() {
+            self.try_install_pending_update();
+        }
+    }
+
+    // ---------- 托盘（菜单栏状态项）/ 应用设置 ----------
+
+    /// 在系统菜单栏创建状态项（幂等）。仅当「最小化到托盘」开启时存在。
+    fn ensure_tray_item(&mut self) {
+        if self.tray_item.is_some() {
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let bar = NSStatusBar::systemStatusBar();
+        let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+        if let Some(button) = item.button(mtm) {
+            // 优先用 SF Symbols 的方框图标；旧系统没有该符号时退回文字标题
+            let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("macwindow.on.rectangle"),
+                Some(&NSString::from_str("Face's World")),
+            );
+            match symbol {
+                Some(image) => {
+                    image.setTemplate(true);
+                    button.setImage(Some(&image));
+                }
+                None => {
+                    button.setTitle(&NSString::from_str("FW"));
+                }
+            }
+            button.setToolTip(Some(&NSString::from_str("Face's World 维基")));
+        }
+        let menu = NSMenu::new(mtm);
+        let target = TrayTarget::new(self.proxy.clone());
+        unsafe {
+            let show = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("显示 Face's World"),
+                Some(sel!(fwTrayShow:)),
+                &NSString::from_str(""),
+            );
+            show.setTarget(Some(&*target));
+            menu.addItem(&show);
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let quit = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("退出 Face's World"),
+                Some(sel!(fwTrayQuit:)),
+                &NSString::from_str(""),
+            );
+            quit.setTarget(Some(&*target));
+            menu.addItem(&quit);
+        }
+        item.setMenu(Some(&menu));
+        // target 由菜单项持有（NSMenuItem.target 是弱引用？不——是 strong 的 assign 语义），
+        // 为了不依赖这一点，把它一起保存在 App 里。
+        self.tray_target = Some(target);
+        self.tray_item = Some(item);
+    }
+
+    fn remove_tray_item(&mut self) {
+        if let Some(item) = self.tray_item.take() {
+            NSStatusBar::systemStatusBar().removeStatusItem(&item);
+        }
+        self.tray_target = None;
+    }
+
+    /// 应用设置保存后的回调（在 UI 线程执行）。
+    fn apply_app_settings(&mut self, next: &update::AppSettings) {
+        if next.minimize_to_tray != self.minimize_to_tray {
+            self.minimize_to_tray = next.minimize_to_tray;
+            if next.minimize_to_tray {
+                self.ensure_tray_item();
+                log::info("应用设置：已开启最小化到托盘（关闭窗口时留在菜单栏，不退出）");
+            } else {
+                self.remove_tray_item();
+                log::info("应用设置：已关闭最小化到托盘");
+            }
+        }
+        if next.auto_start != self.startup_auto_start {
+            match autostart::apply(next.auto_start) {
+                Ok(()) => log::info(&format!("应用设置：开机自启 = {}", next.auto_start)),
+                Err(e) => log::warn(&format!("应用设置：写入开机自启失败（忽略）：{}", e)),
+            }
+            self.startup_auto_start = next.auto_start;
+        }
+    }
+
+    /// 隐藏到托盘（菜单栏）：隐藏窗口，应用继续在后台运行。
+    fn hide_to_tray(&mut self) {
+        self.ensure_tray_item();
+        self.window.set_visible(false);
+        log::info("最小化到托盘：窗口已隐藏，点击菜单栏图标可恢复");
+        // 首次隐藏时给一次提示：让 Dock 图标跳动提醒，并在日志里写明如何恢复
+        if !self.tray_hint_shown {
+            self.tray_hint_shown = true;
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm)
+                    .requestUserAttention(objc2_app_kit::NSRequestUserAttentionType::InformationalRequest);
+            }
+            log::info("已最小化到托盘（菜单栏）：点击菜单栏图标可恢复，或从菜单退出");
+        }
+    }
+
+    /// 从托盘恢复窗口并激活应用。
+    fn restore_from_tray(&mut self) {
+        self.window.set_visible(true);
+        self.window.set_minimized(false);
+        self.window.set_focus();
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).activate();
+        }
+    }
+
+    /// 托盘菜单「退出」：与 ⌘Q 相同，先检查编辑器未保存改动，再真正退出。
+    fn quit_from_tray(&mut self) {
+        if self.editor.is_none() {
+            self.close_for_real();
+        } else if !self.close_check_running {
+            self.close_check_running = true;
+            self.check_dirty_before_close();
+        }
+    }
+}
+
+/// 菜单栏状态项菜单的目标对象（接收「显示」/「退出」动作）。
+struct TrayTargetIvars {
+    proxy: EventLoopProxy<UiTask>,
+}
+
+objc2::define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FwTrayTarget"]
+    #[ivars = TrayTargetIvars]
+    struct TrayTarget;
+
+    unsafe impl NSObjectProtocol for TrayTarget {}
+
+    impl TrayTarget {
+        #[unsafe(method(fwTrayShow:))]
+        fn tray_show(&self, _sender: Option<&AnyObject>) {
+            let proxy = self.ivars().proxy.clone();
+            post_ui(&proxy, |app| app.restore_from_tray());
+        }
+
+        #[unsafe(method(fwTrayQuit:))]
+        fn tray_quit(&self, _sender: Option<&AnyObject>) {
+            let proxy = self.ivars().proxy.clone();
+            post_ui(&proxy, |app| app.quit_from_tray());
+        }
+    }
+);
+
+impl TrayTarget {
+    fn new(proxy: EventLoopProxy<UiTask>) -> objc2::rc::Retained<Self> {
+        let mtm = MainThreadMarker::new().expect("tray target on main thread");
+        let target = Self::alloc(mtm).set_ivars(TrayTargetIvars { proxy });
+        unsafe { objc2::msg_send![super(target), init] }
+    }
 }
 // ============================================================
 // 原生菜单栏（macOS）
@@ -951,6 +1197,12 @@ pub(crate) fn run() {
         .cloned()
         .unwrap_or_else(|| HOME_URL.to_string());
 
+    // 单实例保护：已有实例在运行时激活它并退出，避免两个实例争用设置 / 窗口状态 / 日志 / WebView 数据目录。
+    if !acquire_single_instance() {
+        log::info("已有 Face's World 实例在运行，激活已有实例后退出");
+        return;
+    }
+
     log::info(&format!("FacesWorld Rust（macOS）启动，站点 {}", home_url));
 
     let state_dir = local_app_data().join("FacesWorld");
@@ -959,7 +1211,7 @@ pub(crate) fn run() {
     // macOS 上应用包可能位于只读位置（或处于 App Translocation），用户安装的资源包
     // 与缓存统一放到 ~/Library/Application Support/FacesWorld/ 下。
     let packs = Arc::new(ResourcePackStore::new(&state_dir));
-    let server = ensure_server(&home_url, &packs);
+    let server = ensure_server(&home_url, &packs, &state_dir);
     log_packs(&packs);
 
     let site_host = host_of(&home_url);
@@ -1011,12 +1263,123 @@ pub(crate) fn run() {
         close_check_running: false,
         modifiers: ModifiersState::empty(),
         last_fullscreen_toggle: Instant::now() - Duration::from_secs(1),
+        pending_update: None,
+        tray_item: None,
+        tray_target: None,
+        minimize_to_tray: false,
+        startup_auto_start: false,
+        tray_hint_shown: false,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     PROXY.with(|cell| *cell.borrow_mut() = Some(proxy.clone()));
 
+    // 上次自动更新留下的标记：写日志并清理；随后启动后台更新检测（无新版本时什么也不发生）
+    with_app(|app| {
+        update::note_pending_marker(&app.state_dir);
+        let state_dir = app.state_dir.clone();
+        let proxy = app.proxy.clone();
+        update::spawn_check(state_dir, move |ready| {
+            post_ui(&proxy, move |app| app.on_update_ready(ready));
+        });
+    });
+
     let menu_home = with_app(|app| app.home_url.clone()).unwrap_or_default();
     let _menu_target = install_menu_bar(proxy.clone(), &menu_home);
+
+    // 应用设置：读取托盘最小化 / 开机自启；把开机自启重新同步到 LaunchAgent，
+    // 并把设置变更监听注册给本地服务（服务在后台线程保存设置后，经事件循环代理回到 UI 线程）。
+    let startup_settings = with_app(|app| {
+        let s = update::load_settings(&app.state_dir);
+        app.minimize_to_tray = s.minimize_to_tray;
+        app.startup_auto_start = s.auto_start;
+        if s.minimize_to_tray {
+            app.ensure_tray_item();
+        }
+        if s.auto_start {
+            if let Err(e) = autostart::apply(true) {
+                log::warn(&format!("同步开机自启设置失败（忽略）：{}", e));
+            }
+        }
+        if let Some(server) = &app.server {
+            let proxy = app.proxy.clone();
+            server.set_settings_listener(Arc::new(move |next: &update::AppSettings| {
+                let next = next.clone();
+                post_ui(&proxy, move |app| app.apply_app_settings(&next));
+            }));
+            // 手动检查更新：后台线程执行与自动更新相同的检查/下载，结果写回 server 的 update 状态，
+            // 若有可安装更新再投递到 UI 线程走统一的安装流程。
+            let state_dir = app.state_dir.clone();
+            let server_weak = Arc::downgrade(server);
+            let proxy_check = app.proxy.clone();
+            server.set_update_checker(Arc::new(move || {
+                let state_dir = state_dir.clone();
+                let server_weak = server_weak.clone();
+                let proxy_check = proxy_check.clone();
+                let _ = std::thread::Builder::new().name("fw-update-manual".to_string()).spawn(move || {
+                    let result = update::check_update(&state_dir);
+                    let checked_at = Some(update::now_utc_rfc3339());
+                    let (status, ready) = match result {
+                        Ok(Some(ready)) => (
+                            update::UpdateCheck {
+                                state: "update_available".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: Some(ready.version.to_string()),
+                                error: None,
+                                checked_at: checked_at.clone(),
+                            },
+                            Some(ready),
+                        ),
+                        Ok(None) => (
+                            update::UpdateCheck {
+                                state: "up_to_date".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: None,
+                                error: None,
+                                checked_at,
+                            },
+                            None,
+                        ),
+                        Err(e) => (
+                            update::UpdateCheck {
+                                state: "failed".to_string(),
+                                current: update::CURRENT_VERSION.to_string(),
+                                latest: None,
+                                error: Some(e),
+                                checked_at,
+                            },
+                            None,
+                        ),
+                    };
+                    if let Some(server) = server_weak.upgrade() {
+                        server.set_update_status(status);
+                    }
+                    if let Some(ready) = ready {
+                        let proxy_check = proxy_check.clone();
+                        post_ui(&proxy_check, move |app| app.on_update_ready(ready));
+                    }
+                });
+            }));
+            // 打开日志目录（macOS：NSWorkspace 打开 Finder）
+            server.set_log_opener(Arc::new(|| {
+                let dir = log::log_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(mtm) = MainThreadMarker::new() {
+                    let ns_path = NSString::from_str(&dir.to_string_lossy());
+                    let url = NSURL::fileURLWithPath(&ns_path);
+                    let ws = NSWorkspace::sharedWorkspace();
+                    let _ = ws.openURL(&url);
+                    let _ = mtm;
+                }
+            }));
+        }
+        s
+    });
+    if let Some(s) = &startup_settings {
+        log::info(&format!(
+            "应用设置：最小化到托盘 = {}，开机自启 = {}",
+            s.minimize_to_tray, s.auto_start
+        ));
+    }
 
     let window_id = with_app(|app| app.window.id()).expect("app window id");
     let start_editor = saved.editor_mode;
@@ -1032,10 +1395,23 @@ pub(crate) fn run() {
                     }
                 });
             }
+            // 点击 Dock 图标（应用已在运行）：如果窗口被隐藏到菜单栏，则恢复窗口
+            Event::Reopen { .. } => {
+                with_app(|app| {
+                    if !app.window.is_visible() {
+                        app.restore_from_tray();
+                    }
+                });
+            }
             Event::WindowEvent { window_id: id, event, .. } if id == window_id => match event {
                 WindowEvent::CloseRequested => {
                     with_app(|app| {
-                        if app.allow_close || app.editor.is_none() {
+                        if app.allow_close {
+                            app.close_for_real();
+                        } else if app.minimize_to_tray {
+                            // 设置里开了「最小化到托盘」：关闭窗口只是隐藏，留在菜单栏，不退出
+                            app.hide_to_tray();
+                        } else if app.editor.is_none() {
                             app.close_for_real();
                         } else if app.close_check_running {
                             // 正在确认，忽略重复请求
@@ -1092,4 +1468,65 @@ pub(crate) fn run() {
             _ => {}
         }
     });
+}
+
+// ============================================================
+// 单实例保护（flock 文件锁）
+// ============================================================
+
+/// 尝试成为唯一实例：用 state_dir/FacesWorld.lock 的独占 flock。
+/// 锁文件句柄必须活到进程结束（由内核在进程退出时释放）；返回 true 表示本进程是唯一实例，
+/// false 表示已有实例在运行（会先尝试激活已有实例）。
+fn acquire_single_instance() -> bool {
+    use std::os::unix::io::AsRawFd;
+    let state_dir = local_app_data().join("FacesWorld");
+    let _ = std::fs::create_dir_all(&state_dir);
+    let lock_path = state_dir.join("FacesWorld.lock");
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            log::warn(&format!("打开单实例锁文件失败（继续启动）：{}", e));
+            return true;
+        }
+    };
+    let fd = file.as_raw_fd();
+    let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        // 写入当前 pid 便于诊断；不截断其它内容，仅覆盖写
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = file;
+        let _ = f.seek(SeekFrom::Start(0));
+        let _ = f.write_all(format!("{}\n", std::process::id()).as_bytes());
+        let _ = f.flush();
+        // 故意泄漏文件句柄：fd 必须保持打开，flock 锁才一直有效到进程退出
+        std::mem::forget(f);
+        true
+    } else {
+        // 已有实例：激活它（Dock / 窗口前置）
+        activate_running_instance();
+        false
+    }
+}
+
+/// 找到已在运行的同一 .app 实例（按 bundle id）并激活。
+fn activate_running_instance() {
+    let me = NSRunningApplication::currentApplication();
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("cc.gn0.facesworld"));
+    for app in apps.iter() {
+        // 跳过本进程（第二个实例尚未创建窗口，激活自己无意义）
+        if app.isEqual(Some(&*me)) {
+            continue;
+        }
+        #[allow(deprecated)]
+        let opts = NSApplicationActivationOptions::ActivateAllWindows
+            | NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+        let _ = app.activateWithOptions(opts);
+        return;
+    }
 }

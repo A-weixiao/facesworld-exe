@@ -1,4 +1,4 @@
-# Rust 桌面外壳（`rust/`）：Windows + macOS
+# Rust 桌面外壳（仓库根 crate）：Windows + macOS
 
 Rust 外壳现支持两个平台，共用同一份编辑器产物（`editor/src/dist`）与站点契约：
 
@@ -8,25 +8,30 @@ Rust 外壳现支持两个平台，共用同一份编辑器产物（`editor/src/
 | macOS（11+） | `src/mac.rs` | WKWebView（`wry` + `tao` + `objc2-app-kit`） | 首版，已配置 macOS CI 构建 |
 
 共享模块：`server.rs`（本地回环服务与反向代理）、`packs.rs`（资源包）、
-`bridge.rs`（注入脚本与消息解析）、`theme.rs`（主题推导）、`log.rs`（滚动日志）。
+`bridge.rs`（注入脚本与消息解析）、`theme.rs`（主题推导）、`log.rs`（滚动日志）、
+`update.rs`（自动更新与更新通道）。
 
 > 历史说明：仓库最初叫 `facesworld-exe`（Windows 专用），现已更名为 `facesworld-pc`
-> 并包含 macOS 版。C# 版（`src/`）仍保留为 Windows 参考实现。
+> 并包含 macOS 版。桌面外壳先后有 C#（WinForms + WebView2）与 Rust 两套实现；
+> **自 v1.1.0 起 C# 实现已移除**，仓库根目录的 Rust crate 是唯一实现，C# 源码只保留在
+> Git 历史与旧版 Release（v1.0.0–v1.0.8）中。
 
 ## 为什么要重写 / 重写了什么
 
-原 C# 外壳（`src/`，17 个文件约 4500 行）做的事情几乎全部是 **Win32 + WebView2
+原 C# 外壳（`src/`，17 个文件约 5165 行，已于 v1.1.0 移除）做的事情几乎全部是 **Win32 + WebView2
 的宿主编排**：窗口、自绘标题栏、两个 WebView2 实例、本地回环 HTTP 服务与反向代理、
 资源包加载与解压、会话/主题/标题同步、下载拦截、关窗确认、日志。
 
 Rust 版把同样这些逻辑用 `windows` + `webview2-com` 绑定直接实现，**编辑器前端与站点
 完全没动**——Monaco 与整个编辑体验仍然跑在 WebView2 里，所以"重写"换来的不是前端
 渲染加速，而是：更小的运行时依赖、无 GC、更直接的内存/线程控制，以及一份更紧凑的
-宿主实现（约 5300 行 Rust，含注释与测试）。
+宿主实现（当前约 8300 行 Rust，含注释、测试与 `update.rs`）。
 
-## 功能对照
+## 功能对照（与已移除的 C# 版的历史对照）
 
-| 能力 | C# 版 | Rust 版 |
+下表保留的是两套实现并存时期的对照，供查阅；C# 一列现在只对应旧版 Release。
+
+| 能力 | C# 版（旧，已移除） | Rust 版（现行） |
 |---|---|---|
 | 无边框窗口、最小化/最大化/关闭 | WinForms 无边框 + 自绘 | `WM_NCCALCSIZE` + 自绘标题栏（GDI） |
 | 拖动、边缘缩放 | `WM_NCHITTEST` / `ReleaseCapture` | `host.rs` 同名逻辑 |
@@ -41,7 +46,7 @@ Rust 版把同样这些逻辑用 `windows` + `webview2-com` 绑定直接实现�
 | 访问令牌（`X-FW-Token` / `?__fw_token`，固定时间比较） | `CryptographicOperations.FixedTimeEquals` | `constant_time_eq` |
 | CORS 预检、Origin 回显、`Set-Cookie` 去 Domain | `EditorServer.cs` | `server.rs` 对齐 |
 | 资源包：目录 / zip、宽松清单、内容指纹、zip-slip 防护 | `ResourcePacks.cs` | `packs.rs`（含去注释/尾逗号/大小写别名的宽松 JSON） |
-| 资源包下载拦截（仅本站 + 用户确认，默认否） | `PackDownloads.cs` | `WebView2_4::add_DownloadStarting` + `MessageBoxW` |
+| 资源包下载拦截（仅本站 + 用户确认，默认否） | `PackDownloads.cs` | `add_DownloadStarting` + `MessageBoxW` |
 | 会话 Cookie 同步（WebView2 → 代理） | `CookieManager.GetCookiesAsync` | `CookieManager.GetCookies` 回调 |
 | 主题 / 标题 / 账户 / 头像同步 | `ThemeProbeScript` + `MutationObserver` | 同一套注入脚本（`bridge.rs`） |
 | 编辑器 ↔ 宿主消息（主题、登录、登出） | `WebMessageReceived` | 相同 |
@@ -50,11 +55,19 @@ Rust 版把同样这些逻辑用 `windows` + `webview2-com` 绑定直接实现�
 | 窗口状态记忆（`window.json`） | `ShellForm.WindowState.cs` | 相同字段（`X/Y/Width/Height/Maximized/EditorMode`） |
 | 日志滚动（4 × 512 KB） | `Log.cs` | `log.rs`（同一路径与格式） |
 | 外部链接白名单（仅 http/https） | `OpenExternal` | `host::open_external` |
+| 自动更新（GitHub Release 检查、通道过滤、下载校验、安装） | 无 | `update.rs` + 两平台宿主接入（v1.1.0 新增） |
+| 应用设置本地接口 `/__settings.json`（更新通道、最小化到托盘、开机自启） | 无 | `server.rs` + `update.rs`（v1.1.0 新增） |
+| macOS 支持（WKWebView、原生标题栏/菜单栏/对话框） | 无（WinForms 仅 Windows） | `mac.rs`（v1.1.0-alpha 起） |
+| `fw:saved` 消息（保存后继续暂缓的更新） | 不处理 | `bridge.rs` + 两平台宿主（v1.1.0 新增） |
+| 最小化到托盘（关闭按钮隐藏窗口、托盘菜单显示 / 退出） | 无 | `win.rs`（`Shell_NotifyIconW`）/ `mac.rs`（`NSStatusBar` 菜单栏状态项），v1.1.0 新增 |
+| 开机自启 | 无 | `autostart.rs`（Windows `HKCU\...\Run` 的 `FacesWorld` 值 / macOS `~/Library/LaunchAgents/cc.gn0.facesworld.autostart.plist`），v1.1.0 新增 |
+| 单实例保护 | 无 | `win.rs`（`CreateMutexW` + `FindWindowW`）/ `mac.rs`（`flock` + `NSRunningApplication`），v1.1.0-alpha 新增 |
+| 手动检查更新 / 当前版本 / 上次更新 / 打开日志目录 | 无 | `update.rs`（`check_update`、`UpdateCheck`、`last-install.json`）+ `server.rs`（`/__update/check`、`/__update/open-log`）+ 站点设置页，v1.1.0-alpha 新增 |
 
 ## 目录结构
 
 ```
-rust/
+facesworld-pc/                （仓库根就是 Rust crate 根）
 ├── Cargo.toml / Cargo.lock
 ├── build.rs            生成内嵌资源表；GNU 目标下复制 WebView2Loader.dll
 ├── src/
@@ -64,17 +77,24 @@ rust/
 │   ├── host.rs         Win32 辅助：DPI、DWM、拖动、缩放热区、外部链接
 │   ├── titlebar.rs     自绘标题栏（GDI 绘制 + 命中测试）
 │   ├── menu.rs         跟随主题的 owner-draw 弹出菜单
-│   ├── server.rs       本地 HTTP 服务 + 反向代理
+│   ├── server.rs       本地 HTTP 服务 + 反向代理 + /__settings.json
 │   ├── packs.rs        资源包扫描、解压、校验、内容指纹
 │   ├── bridge.rs       注入脚本常量、消息解析、URL 判定、文件名工具
+│   ├── update.rs       自动更新：版本比较、更新通道、下载与 SHA-256 校验、安装
 │   ├── theme.rs        颜色解析与 UiTheme 推导
 │   ├── log.rs          滚动日志
-│   └── appicon.ico     窗口/任务栏图标（与 C# 版同源）
+│   └── appicon.ico     窗口/任务栏图标（由 editor/build-icons.mjs 生成）
 ├── Info.plist          macOS 应用包元信息（CFBundleIdentifier: cc.gn0.facesworld）
 ├── scripts/
 │   ├── bundle-macos.sh 在 macOS 上组装 Face's World.app 并 ad-hoc 签名、打 zip
 │   └── build-macos.sh  一键：构建编辑器 → 构建 Rust → 打包
-└── target/             构建产物（已 gitignore）
+├── installer/
+│   ├── FacesWorld.iss  Inno Setup 安装脚本（Rust 版单变体）
+│   └── build.ps1       Windows 安装包构建脚本：编辑器生产构建 → cargo release → ISCC
+├── editor/             编辑器前端（esbuild 构建到 editor/src/dist，被 build.rs 内嵌）
+├── tests/              宿主契约（rust-contracts / host-contracts / script-section）
+├── target/             构建产物（已 gitignore）
+└── dist/               安装包与 macOS zip 输出（已 gitignore）
 ```
 
 仓库根还有 `.github/workflows/build-macos.yml`：在 GitHub 的 macOS runner 上
@@ -86,21 +106,25 @@ rust/
 C++ 工作负载，`webview2-com` 在 MSVC 下静态链接加载器，产物是单文件）。
 
 ```powershell
-# 1. 先构建编辑器（与 C# 版共用同一份 dist）
+# 1. 先构建编辑器
 cd E:\GitHub\facesworld-pc\editor
 npm install
 npm run build
 
-# 2. 构建 Rust 外壳
-cd E:\GitHub\facesworld-pc\rust
+# 2. 在仓库根构建 Rust 外壳（Cargo.toml 在根目录）
+cd E:\GitHub\facesworld-pc
 cargo build --release
 # 产物：target\release\FacesWorld.exe（Windows 子系统，无控制台窗口）
 
 # 3. 可选：指定站点地址（预览部署）
 .\target\release\FacesWorld.exe https://abc123.facesworld.pages.dev
 
-# 4. 运行单元测试
+# 4. 运行单元测试（在仓库根）
 cargo test
+
+# 5. 可选：打 Windows 安装包（先做编辑器生产构建，再 cargo release，再 ISCC）
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+# 产物：dist\FacesWorld-<版本>-windows-x64-rust.exe
 ```
 
 ### macOS 构建
@@ -112,15 +136,15 @@ cargo test
 cd editor && npm ci && npm run build
 
 # 2. 构建并打包（在仓库根目录；默认当前机器架构）
-bash rust/scripts/build-macos.sh
-# 指定架构：bash rust/scripts/build-macos.sh --arch x64
+bash scripts/build-macos.sh
+# 指定架构：bash scripts/build-macos.sh --arch x64
 
 # 产物：
-#   rust/dist/macos/Face's World.app
-#   rust/dist/macos/<version>-macos-<arm64|x64>.zip
+#   dist/macos/Face's World.app
+#   dist/macos/<version>-macos-<arm64|x64>.zip
 ```
 
-也可以只编译：`cd rust && cargo build --release --target aarch64-apple-darwin`。
+也可以只编译：在仓库根 `cargo build --release --target aarch64-apple-darwin`。
 没有 Apple 签名证书时脚本使用 ad-hoc 签名；未公证的包首次打开会被 Gatekeeper
 拦下，需要右键「打开」或在「系统设置 → 隐私与安全性」里放行，或者执行
 `xattr -dr com.apple.quarantine "/Applications/Face's World.app"`。
@@ -137,8 +161,8 @@ macOS 版的数据位置（与 Windows 的 `%LOCALAPPDATA%\FacesWorld\` 对应�
 
 #### macOS 与 Windows 的实现差异（首版）
 
-- **标题栏**：使用系统原生标题栏与窗口按钮（红黄绿），不自绘标题栏；站点菜单、
-  账户入口仍由网页内元素提供，另在菜单栏「站点」里提供同样的站点切换。
+- **标题栏**：使用系统原生标题栏与窗口按钮（红黄绿），不自绘标题栏；站点切换在
+  菜单栏「站点」里提供。**维基视图没有账户入口**（见下方「账户头像」）。
 - **菜单栏**：原生 NSMenu——应用（隐藏 ⌘H / 退出 ⌘Q）、编辑（撤销/重做/剪切/
   复制/粘贴/全选，经 responder 链作用于 WKWebView 输入框与编辑器）、视图（刷新 ⌘R、
   回到首页 ⌘Home、打开编辑器/回到维基 ⌘E、切换全屏 F11）、站点。
@@ -146,7 +170,10 @@ macOS 版的数据位置（与 Windows 的 `%LOCALAPPDATA%\FacesWorld\` 对应�
   键盘事件重复触发），退出前同样检查编辑器未保存改动。
 - **右键菜单**：使用 WKWebView 默认菜单（系统提供复制/粘贴/检查元素等），不再自绘。
 - **账户头像**：不抓取头像到标题栏（原生标题栏不显示账户区）；站点右上角账户区仍
-  按注入样式隐藏，登录/注册仍复用站点自己的弹框。
+  按注入样式隐藏。**因此维基视图上看不到当前账号，也没有「登录 · 注册」按钮**——
+  登录/注册只能从编辑器的状态栏账号卡片（发 `fw:open-site-auth`，宿主切到维基并调
+  `fw.openAuth`）或站点里需要登录的操作触发；退出登录只能在编辑器里发起。这是
+  首版已知缺口，后续需要给原生标题栏或菜单栏补一个账户入口。
 - **对话框**：资源包安装确认与未保存退出确认使用 `NSAlert`，默认按钮均为「取消」。
 - **下载**：`wry` 的 download started/completed 回调拦截本站 `.zip` / `.fwpack`，
   用户确认后改写到 `resourcepacks/`，完成后重新扫描并通知编辑器 `__fwReloadPacks`。
@@ -176,27 +203,67 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
 仓库里没有 `rust-toolchain.toml`：两种工具链都能用，按上面的方式用环境变量选择即可，
 避免把某台机器的工具链写死进仓库。
 
-## 与 C# 版的差异（已知）
+## 已知行为与限制（Rust 外壳）
 
-- **Rust 版不读取/写入 C# 版的 WebView2 用户数据目录以外的状态**：两者共用
-  `%LOCALAPPDATA%\FacesWorld\` 下的 `window.json`、`logs\app.log`、`packs\` 缓存，
-  因此窗口状态与日志是共享的；WebView2 数据目录分别为 `WebView2`（维基）与
-  `WebView2Editor`（编辑器），与 C# 版同名，可互相复用登录态。
-- 编辑器视图与维基视图各自一个用户数据目录，与 C# 版一致；Rust 版中第二个视图
-  是**按需创建**的（首次切到编辑器时），之后隐藏/显示切换。
-- 右键菜单、站点下拉菜单用 owner-draw 原生菜单实现，配色跟随 `UiTheme`；
-  C# 版的 ToolStrip 渐变细节不逐像素复刻。
-- 站点菜单的分隔与顺序与 C# 版一致（主站/沙盒/下载/职员/其他、页面搜索/用户搜索、
-  打开编辑器或回到维基）。
-- 代理的 Cookie jar 是 Rust 侧自管的简单 name=value 列表（按站点域过滤），
-  不实现完整的 RFC 6265 匹配；对本站 `sid` 等 host-only Cookie 足够。
+- **用户数据位置**：`%LOCALAPPDATA%\FacesWorld\` 下的 `window.json`、`logs\app.log`、
+  `packs\` 缓存、`app-settings.json`（`updateChannel` 更新通道、`minimizeToTray` 最小化到托盘、`autoStart` 开机自启）；WebView2 数据目录分别为 `WebView2`（维基）与
+  `WebView2Editor`（编辑器）。这些路径沿用自旧 C# 版，从 C# 稳定版迁过来可复用窗口状态、
+  登录态与日志位置。
+- 编辑器视图与维基视图各自一个用户数据目录；第二个视图（编辑器）是**按需创建**的
+  （首次切到编辑器时），之后隐藏/显示切换。
+- 右键菜单、站点下拉菜单用 owner-draw 原生菜单实现，配色跟随 `UiTheme`；旧 C# 版用
+  ToolStrip 自绘（`ThemedMenuRenderer`，纯色填充，无渐变），两者配色同源，但菜单项间距/圆角
+  等细节不逐像素一致。
+- 站点菜单的分隔与顺序：主站/沙盒/下载/职员/其他、页面搜索/用户搜索、打开编辑器或回到维基。
+- 代理的 Cookie jar 是 Rust 侧自管的简单 name=value 列表（按站点域过滤），不实现完整的
+  RFC 6265 匹配（不区分 Path / 非 host-only Cookie）；对本站 `sid` 等 host-only Cookie 足够。
+- **macOS 已知缺口**：系统原生标题栏没有账户入口，而网页右上角账户区被注入样式隐藏，
+  所以维基视图看不到当前账号、也没有「登录 · 注册」按钮；登录/退出只能从编辑器的状态栏
+  账号卡片或站点里需要登录的操作触发。右键菜单为 WKWebView 默认菜单，站点/视图菜单是
+  原生 NSMenu，不跟随站点主题色。详见「macOS 与 Windows 的实现差异」。
+- **自动更新**：启动约 20 秒后后台检查 GitHub Releases；无新版本静默，有新版本按更新通道
+  （正式版 / 测试版，默认正式版；存 `app-settings.json`）下载、校验大小与 SHA-256
+  后安装；编辑器有未保存改动时暂缓，保存后经 `fw:saved` 继续安装。C# 版从未有过这条链路。
+- **应用设置（v1.1.0 新增）**：站点「设置 → 应用设置」仅桌面应用内且版本 ≥ `1.1.0-alpha` 时显示，
+  通过本地 `/__settings.json`（需令牌）读写 `app-settings.json`：
+  - `updateChannel`：更新通道 `stable`（默认，正式版）/ `beta`（测试版），下次更新检测生效；旧版的 `major` / `minor` 已废弃（读到会回落到 `stable`）；
+  - `minimizeToTray`：关闭按钮隐藏窗口到托盘（macOS 为菜单栏）而不是退出，托盘菜单可「显示」或「退出」；
+    托盘「退出」同样走未保存改动确认。设置关闭时移除托盘图标、关闭按钮恢复原行为；
+  - `autoStart`：开机自启，Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的
+    `FacesWorld` 值（路径含空格加引号），macOS 写 `~/Library/LaunchAgents/cc.gn0.facesworld.autostart.plist`
+    （`RunAtLoad`），关闭时删除。启动时按设置重新同步一次。
+  - `POST /__settings.json` 支持部分更新（只传要改的字段），非法类型返回 400 且不落盘，未知字段忽略；
+    宿主保存后经 UI 线程回调立即切换托盘图标与自启项。
+  - 限制：Windows 托盘交互未做自动化界面实测；macOS 菜单栏状态项与 LaunchAgent 未经实机验证（仅类型检查与单元测试）。
+- **应用内可感知性（v1.1.0-alpha 新增）**：
+  - 设置页「当前版本 / 检查更新」：显示当前版本号；「检查更新」按钮 `POST /__update/check` → 宿主在后台线程调用
+    `update::check_update(state_dir)`（与自动更新同一套逻辑，但返回 `Result<Option<ReadyUpdate>, String>`，失败给出用户可读原因），
+    结果写回 `UpdateCheck { state, current, latest, error, checked_at }`；站点轮询 `GET /__settings.json` 的 `update` 字段得到
+    `checking` / `up_to_date` / `update_available` / `failed`。自动更新仍保持静默，只有手动检查才展示失败原因。
+  - 更新后验证：启动时 `note_pending_marker` 读取 `update-pending.json`，把 from / to / asset / installedAt 写入
+    `last-install.json`；`GET /__settings.json` 的 `lastInstall` 返回它，设置页显示「上次更新：from → to（时间）」。
+  - 「打开日志目录」：`POST /__update/open-log` → 宿主用 `ShellExecuteW`（Windows）/ `NSWorkspace.openURL`（macOS）打开 `log::log_dir()`。
+  - 手动检查的本地接口：`GET /__update/check` 读状态；`POST /__update/open-log`；都要求令牌，未注册回调时 501。
+- **单实例保护（v1.1.0-alpha 新增）**：在创建窗口 / 启动本地服务之前检查。
+  Windows 用命名互斥体 `Local\FacesWorld.SingleInstance`（`CreateMutexW` + `ERROR_ALREADY_EXISTS`），已有实例时
+  `FindWindowW("FacesWorldShell")` 找到主窗口，`AllowSetForegroundWindow(pid)` + `ShowWindow(SW_SHOW/SW_RESTORE)` + `SetForegroundWindow`；
+  macOS 用 `~/Library/Application Support/FacesWorld/FacesWorld.lock` 的独占 `flock(LOCK_EX|LOCK_NB)`，已被占用时按 bundle id
+  `cc.gn0.facesworld` 找到已运行实例并 `activateWithOptions(ActivateAllWindows|ActivateIgnoringOtherApps)`。第二个实例随即退出。
+  互斥体 / 锁随进程退出自动释放，更新安装时旧进程退出 → 安装器重启新进程不受影响。
+- **托盘提示与恢复（v1.1.0-alpha 新增）**：首次因「最小化到托盘」隐藏窗口时给一次提示（Windows `NIF_INFO` 气泡，macOS
+  `requestUserAttention` 让 Dock 跳动）；托盘菜单含「显示 Face's World / 退出」；macOS 窗口隐藏后点击 Dock 图标（`Event::Reopen`）恢复窗口。
+- **`1.0.8-alpha` 已更名为 `1.1.0-alpha`**（v1.1.0 的测试版，预发布标签）：标签、GitHub Release 及其
+  三个资产文件名同步更名（资产字节未变）；crate / `package.json` / 安装脚本 / 文档均使用 `1.1.0-alpha`。
+  注意：该 Release 的资产是更名前从 `db67028` 构建的，二进制内嵌版本串仍为构建时的 `1.0.8-alpha` / `1.0.8`。
 - 当前环境无法解析 `facesworld.gn0.cc`（DNS 失败），因此线上站点的完整联调未在
   本机完成；改用命令行传入本地测试站点验证了页面加载、注入样式、标题/主题/账户
   同步、会话同步、代理转发、资源包加载与编辑器视图。
 
 ## 验证记录
 
-在本机（GNU 工具链）实际验证过：
+在本机（GNU 工具链）实际验证过（以下为移植当时 v1.1.0-alpha 的记录；加入自动更新、
+应用设置（更新通道 / 最小化到托盘 / 开机自启）以及单实例保护 / 手动检查更新 / 托盘提示后，Rust 单元测试为 54 项通过、
+1 项联网测试默认忽略，见 `docs/releases/v1.1.0.md`）：
 
 - `cargo test`：32 个单元测试通过（颜色解析与主题推导、桥接脚本与 URL 判定、
   资源包目录/zip 加载、宽松清单、内容指纹、zip-slip 防护、MIME、令牌比较、
@@ -217,33 +284,35 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
     `EditorMode: true`。临时钩子已在验证后移除。
   - 编辑器内点击「新建草稿」触发了 `fw:open-site-auth` 消息：宿主收到并切到维基视图、
     日志记录「请站点弹出登录框（login）」。
-- 原 C# 版未改动：`src/`、`editor/` 与既有测试保持原样，`npm test` 的宿主契约测试
-  仍然针对 `src/*.cs` 通过（Rust 版是新增目录，不影响原测试）。
+- （历史记录）移植当时原 C# 版未改动，`npm test` 的宿主契约测试针对 `src/*.cs` 通过；
+  v1.1.0 起 C# 源码已移除，这些契约改为针对根目录 `src/*.rs`。
 
 ## macOS 验证记录（本次移植）
 
 开发机是 Windows，无法链接或运行 macOS 二进制，因此 macOS 侧验证分两层：
 
 - **Windows 本机**（GNU 工具链）：
-  - `cargo +stable-x86_64-pc-windows-gnu test`：32 个单元测试全部通过（宿主拆分后共享模块行为不变）。
+  - `cargo +stable-x86_64-pc-windows-gnu test`：32 个单元测试全部通过（宿主拆分后共享模块行为不变；
+    加入更新模块后为 48 项通过、1 项 ignored）。
   - `cargo +stable-x86_64-pc-windows-gnu check`：Windows 目标编译通过（仅剩无害的 dead_code 提示）。
   - `cargo +stable-x86_64-pc-windows-gnu check --target aarch64-apple-darwin`：macOS 宿主代码
     **类型检查通过**（需 `DOCS_RS=1` 绕过 `objc2-exception-helper` 的 Objective-C 编译步骤，
     该 crate 仅在链接阶段需要；本机无 Apple SDK/链接器，不能产出二进制）。
-  - `node --test tests/rust-contracts.mjs`：14 项契约测试通过（含新增的 macOS 宿主契约）。
+  - `node --test tests/rust-contracts.mjs`：14 项契约测试通过（含新增的 macOS 宿主契约；
+    加入更新与设置接口后为 16 项；再加入单实例保护 / 手动检查更新 / 托盘提示 / 日志目录契约后为 19 项）。
 - **GitHub Actions（macos-latest）**：`.github/workflows/build-macos.yml` 在真实 macOS 上执行
   `cargo test --locked`、`node --test tests/rust-contracts.mjs`、`bundle-macos.sh`（真实链接
   arm64 与 x64 两个二进制、ad-hoc 签名、zip 打包），并上传 artifact。
   运行 [50733074379](https://github.com/A-weixiao/facesworld-pc/actions/runs/50733074379)
   （提交 `3220f8d`）**两个架构均成功**，产物已核验：
-  - `1.0.8-alpha-macos-arm64.zip`：内含 `Face's World.app`，可执行文件为 Mach-O arm64
+  - `1.1.0-alpha-macos-arm64.zip`：内含 `Face's World.app`，可执行文件为 Mach-O arm64
     （cputype `0x0100000C`），约 9.5 MB，含 `_CodeSignature/CodeResources` 与
     `Info.plist`（`CFBundleShortVersionString=1.0.8`，`CFBundleIdentifier=cc.gn0.facesworld`）。
-  - `1.0.8-alpha-macos-x64.zip`：Mach-O x86_64（cputype `0x01000007`），约 9.7 MB。
+  - `1.1.0-alpha-macos-x64.zip`：Mach-O x86_64（cputype `0x01000007`），约 9.7 MB。
   - 两个二进制里都能找到内嵌的 `/__editor/` 路由标记，说明编辑器产物已被 `include_bytes!` 打入。
-  - 这两个包已随 GitHub Release [`v1.0.8-alpha`](https://github.com/A-weixiao/facesworld-pc/releases/tag/v1.0.8-alpha)
-    发布，与 Windows 预览安装包 `FacesWorld-1.0.8-alpha-windows-x64-rust.exe` 一起，三者共用同一版本号
-    `1.0.8-alpha`（标签指向 `db67028`，与 Windows、macOS 共用同一源码提交）。
+  - 这两个包已随 GitHub Release [`v1.1.0-alpha`](https://github.com/A-weixiao/facesworld-pc/releases/tag/v1.1.0-alpha)
+    发布，与 Windows 预览安装包 `FacesWorld-1.1.0-alpha-windows-x64-rust.exe` 一起，三者共用同一版本号
+    `1.1.0-alpha`（标签指向 `db67028`，与 Windows、macOS 共用同一源码提交；该 Release 由 `v1.0.8-alpha` 更名而来）。
 
 未在 macOS 实机上人工验证的项目：界面交互（点击、快捷键、全屏）、WKWebView 注入与主题同步、
 下载拦截确认、Gatekeeper 放行流程。这些需要在 macOS 上运行 `.app` 后确认。

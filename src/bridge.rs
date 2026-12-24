@@ -1,4 +1,4 @@
-// 宿主 ↔ 网页的桥：注入脚本常量与主题载荷（与 C# 版 ShellForm.Sync.cs / Session.cs 对齐）。
+// 宿主 ↔ 网页的桥：注入脚本常量与主题载荷。
 
 use serde_json::json;
 
@@ -183,6 +183,9 @@ pub fn handle_editor_message(raw: &str) -> EditorMessage {
     if raw.contains("fw:site-logout") {
         return EditorMessage::SiteLogout;
     }
+    if raw.contains("fw:saved") {
+        return EditorMessage::Saved;
+    }
     EditorMessage::Ignored
 }
 
@@ -191,6 +194,8 @@ pub enum EditorMessage {
     NeedTheme,
     OpenSiteAuth(&'static str),
     SiteLogout,
+    /// 编辑器刚完成一次保存（用于在自动更新被未保存改动暂缓后，重新尝试安装）。
+    Saved,
     Ignored,
 }
 
@@ -609,6 +614,7 @@ mod tests {
             EditorMessage::OpenSiteAuth("login")
         );
         assert_eq!(handle_editor_message("{\"type\":\"fw:site-logout\"}"), EditorMessage::SiteLogout);
+    assert_eq!(handle_editor_message("{\"type\":\"fw:saved\"}"), EditorMessage::Saved);
         assert_eq!(handle_editor_message("{}"), EditorMessage::Ignored);
     }
 

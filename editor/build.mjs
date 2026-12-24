@@ -1,6 +1,6 @@
 // 编辑器构建脚本
 //
-// 产出物全部落在 src/dist/ 下，由 C# 外壳作为内嵌资源加载：
+// 产出物全部落在 src/dist/ 下，由 Rust 外壳（build.rs）作为内嵌资源加载：
 //
 //   src/dist/index.html     入口页
 //   src/dist/app.js         编辑器主 bundle（Monaco + 全部界面逻辑）

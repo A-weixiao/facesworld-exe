@@ -1,6 +1,6 @@
 // 构建脚本：
-//   1. 把 editor/src/dist 下的编辑器产物生成成一个内嵌资源表（与 C# 版的
-//      EmbeddedResource 等价：HTML/JS/CSS 全部打进 exe，不落盘）。
+//   1. 把 editor/src/dist 下的编辑器产物生成成一个内嵌资源表
+//      （HTML/JS/CSS 全部打进 exe，不落盘）。
 //   2. GNU 目标下把 WebView2Loader.dll 复制到可执行文件旁边。
 
 use std::env;
@@ -56,7 +56,8 @@ fn collect_assets(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let dist = manifest_dir.join("..").join("editor").join("src").join("dist");
+    // 仓库根就是 crate 根：编辑器产物在 <根>/editor/src/dist。
+    let dist = manifest_dir.join("editor").join("src").join("dist");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", dist.display());
 

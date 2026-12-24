@@ -1,10 +1,11 @@
-// 变异测试：把安全问题一个个改回去，确认 check-security.mjs 都能拦住
+// 变异测试：把安全问题一个个改回去，确认 check-security.mjs 都能拦住（Rust 外壳版）
 //
 // 为什么需要它：静态断言很容易写成"关键字出现了就算过"。把代码真改坏
 // 一次，才能确认断言守的是行为而不是字样 —— 本脚本写成的过程中就靠它
 // 揪出过两条弱断言（用 || 拼的、被 && false 短路的）。
 //
-// 本脚本会临时改动源码、跑 check-security.mjs、再在 finally 里恢复。
+// 本脚本会临时改动 Rust 源码、跑 check-security.mjs、再在 finally 里恢复。
+// 原来针对 C# 外壳，C# 移除后改为对 Rust 外壳的同样四个变异。
 //
 // 跑法：node check-mutation.mjs
 import fs from 'node:fs';
@@ -13,59 +14,48 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SRC = path.resolve(__dirname, '..', 'src');
+const RUST = path.resolve(__dirname, '..', 'src');
 const ED = __dirname;
 
-/**
- * 找到某段源码实际所在的文件。
- *
- * 宿主按职责拆成了多个文件（Program.cs / ShellForm.*.cs / AppStyles.cs），
- * 这段代码以后可能再搬。变异测试要改的是"代码本身"，所以按内容定位文件，
- * 而不是写死文件名 —— 否则一次纯搬迁就会让变异注入静默失败。
- */
 function locate(needle, prefer) {
   const files = fs
-    .readdirSync(SRC)
-    .filter((f) => f.endsWith('.cs'))
+    .readdirSync(RUST)
+    .filter((f) => f.endsWith('.rs'))
     .sort();
   for (const f of files) {
-    if (fs.readFileSync(path.join(SRC, f), 'utf8').includes(needle)) return path.join(SRC, f);
+    if (fs.readFileSync(path.join(RUST, f), 'utf8').includes(needle)) return path.join(RUST, f);
   }
-  return path.join(SRC, prefer || 'Program.cs');
+  return path.join(RUST, prefer);
 }
 
 const MUTATIONS = [
   {
     name: '把令牌拼回 URL',
-    file: locate('return _homeUrl + separator + "__fw_host=" + server.Port;', 'Program.cs'),
-    from: 'return _homeUrl + separator + "__fw_host=" + server.Port;',
-    to: 'return _homeUrl + separator + "__fw_host=" + server.Port + "&__fw_token=" + server.Token;',
-    expect: '__fw_token',
+    file: locate('wiki_bootstrap_script', 'bridge.rs'),
+    from: '"(function(){{try{{sessionStorage.setItem(\'fw:hostPort\',\'{port}\');sessionStorage.setItem(\'fw:hostToken\',\'{token}\');}}catch(e){{}}}})();"',
+    to: '"(function(){{try{{sessionStorage.setItem(\'fw:hostPort\',\'{port}\');}}catch(e){{}}}})();" + "{token}";',
+    expect: 'fw:hostToken',
   },
   {
     name: '去掉 X-FW-Token 的转发豁免',
-    file: `${SRC}/EditorServer.cs`,
-    from: 'if (key.Equals("X-FW-Token", StringComparison.OrdinalIgnoreCase)) continue;',
-    to: 'if (key.Equals("X-FW-Token-DISABLED", StringComparison.OrdinalIgnoreCase)) continue;',
-    expect: 'X-FW-Token',
+    file: path.join(RUST, 'server.rs'),
+    from: '"cookie", "x-fw-token", "origin",',
+    to: '"cookie", "xv-fw-token", "origin",',
+    expect: 'x-fw-token',
   },
   {
-    name: '去掉 OpenExternal 的 scheme 校验',
-    file: locate('private static void OpenExternal', 'Program.cs'),
-    // 同一个条件串在 OpenExternal 与 IsSiteUrl 里都出现，必须锚定到
-    // OpenExternal 那一处 —— 它后面紧跟着"拒绝打开非 http(s) 协议"这条日志，
-    // 而 IsSiteUrl 那边没有。用 replace 的正则 + 只替换这一处。
-    // 注意源文件是 CRLF，锚点里不能写死 \n。
-    regex: /if \(uri\.Scheme != Uri\.UriSchemeHttp && uri\.Scheme != Uri\.UriSchemeHttps\)(?=[\s\S]{0,200}?拒绝打开非 http\(s\) 协议)/,
-    to: 'if (false && uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)',
-    expect: 'scheme',
+    name: '去掉 open_external 的 scheme 校验',
+    file: locate('pub fn open_external', 'host.rs'),
+    from: 'if !(lower.starts_with("http://") || lower.starts_with("https://")) {',
+    to: 'if false && !(lower.starts_with("http://") || lower.starts_with("https://")) {',
+    expect: 'open_external',
   },
   {
     name: '去掉资源包下载确认',
-    file: `${SRC}/PackDownloads.cs`,
-    from: 'if (!confirm(name))',
-    to: 'if (false && !confirm(name))',
-    expect: 'confirm',
+    file: locate('fn confirm_install_pack', 'mac.rs'),
+    from: 'if !confirm_install_pack(&name) {',
+    to: 'if false && !confirm_install_pack(&name) {',
+    expect: 'confirm_install_pack',
   },
 ];
 
@@ -77,25 +67,16 @@ function log(name, ok, detail) {
 
 for (const m of MUTATIONS) {
   const original = fs.readFileSync(m.file, 'utf8');
-
-  let mutated;
-  if (m.regex) {
-    mutated = original.replace(m.regex, m.to);
-  } else {
-    if (!original.includes(m.from)) {
-      log('注入 ' + m.name, false, '找不到替换目标');
-      continue;
-    }
-    mutated = original.replace(m.from, m.to);
+  if (!original.includes(m.from)) {
+    log('注入 ' + m.name, false, '找不到替换目标');
+    continue;
   }
-
+  const mutated = original.replace(m.from, m.to);
   if (mutated === original) {
     log('注入 ' + m.name, false, '替换没有产生变化');
     continue;
   }
-
   fs.writeFileSync(m.file, mutated, 'utf8');
-
   let caught = false;
   let detail = '';
   try {
@@ -108,11 +89,9 @@ for (const m of MUTATIONS) {
   } finally {
     fs.writeFileSync(m.file, original, 'utf8');
   }
-
   log('自检能拦住：' + m.name, caught, detail);
 }
 
-// 恢复后必须重新变绿
 try {
   execFileSync(process.execPath, ['check-security.mjs'], { cwd: ED, stdio: 'pipe' });
   log('恢复后自检全绿', true);
@@ -120,5 +99,5 @@ try {
   log('恢复后自检全绿', false, '仍有失败项');
 }
 
-console.log('\n' + (failures === 0 ? '变异测试全部通过' : '失败 ' + failures + ' 项'));
-process.exitCode = failures === 0 ? 0 : 1;
+if (failures) process.exitCode = 1;
+else console.log('\n全部通过');
