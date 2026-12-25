@@ -474,16 +474,16 @@ cd .. && bash scripts/build-macos.sh               # 默认当前架构（Apple 
 也可以由 GitHub Actions 构建：`.github/workflows/build-macos.yml` 在 `macos-latest` 上
 真实编译 arm64 与 x64 两个目标、跑单元测试与契约测试，并上传 zip artifact。
 
-**预编译包**：GitHub Release [`v1.1.0-alpha`](https://github.com/A-weixiao/facesworld-pc/releases/tag/v1.1.0-alpha)
-同时提供 Windows 与 macOS 的 Rust 预览版，共用同一版本号与同一源码提交（该 Release 原为 `v1.0.8-alpha`，已更名为 `v1.1.0-alpha`；标签与资产文件同步更名，资产字节未变）：
+**预编译包**：GitHub Release [`v1.1.0`](https://github.com/A-weixiao/facesworld-pc/releases/tag/v1.1.0)
+提供 Windows 与 macOS 的 Rust 正式版（首个正式版，共用同一版本号与同一源码提交 `8422551`）：
 
 | 平台 | 资产 |
 |---|---|
-| Windows x64 | `FacesWorld-1.1.0-alpha-windows-x64-rust.exe`（Inno Setup 安装包） |
-| macOS Apple Silicon | `1.1.0-alpha-macos-arm64.zip` |
-| macOS Intel | `1.1.0-alpha-macos-x64.zip` |
+| Windows x64 | `FacesWorld-1.1.0-windows-x64-rust.exe`（Inno Setup 安装包） |
+| macOS Apple Silicon | `1.1.0-macos-arm64.zip` |
+| macOS Intel | `1.1.0-macos-x64.zip` |
 
-> 说明：`v1.1.0-alpha` 的资产是更名前从提交 `db67028` 构建的，二进制内嵌的版本串（安装包属性 / `Info.plist` 的 `CFBundleShortVersionString`）仍是构建时的 `1.0.8-alpha` / `1.0.8`；仓库源码与后续构建已统一为 `1.1.0-alpha`。
+> 说明：`v1.1.0-alpha`（更名前为 `v1.0.8-alpha`）测试标签保留为历史测试版，其中的资产内嵌版本串是更名前构建的 `1.0.8-alpha` / `1.0.8`；要获得内嵌 `1.1.0` 的版本请使用 `v1.1.0`。
 
 macOS 版的数据目录：
 
@@ -493,8 +493,8 @@ macOS 版的数据目录：
 
 ### v1.1.0 发行说明（草稿）
 
-Rust 外壳的下一版本 **v1.1.0** 正在准备中，尚未发布；当前的预发布测试版为 **`1.1.0-alpha`**（即由 `1.0.8-alpha` 更名而来的 v1.1.0 测试版，预发布标签）。
-发行说明草稿见 [docs/releases/v1.1.0.md](docs/releases/v1.1.0.md)：
+**v1.1.0 已正式发布**（Rust 外壳首个正式版，当前版本号 `1.1.0`；此前的预发布测试版为 `1.1.0-alpha`，由 `1.0.8-alpha` 更名而来）。
+发行说明见 [docs/releases/v1.1.0.md](docs/releases/v1.1.0.md)：
 这一版是 Rust 线的首个正式版，主题是**自动更新与更新设置**（版本号位 B = 1）：首次提供自动更新与
 「应用设置」（更新设置：正式版 / 测试版；最小化到托盘；开机自启），macOS 支持随此版正式交付，Rust 外壳转正（Windows + macOS）。
 版本号语义为 **应用.版本号.修订号**：版本号更新（`1.(x+1).0`）是新的主题更新，其内容**不需要**包含 `1.x.y` 的修订内容；
