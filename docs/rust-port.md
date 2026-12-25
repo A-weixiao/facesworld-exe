@@ -1,15 +1,16 @@
-# Rust 桌面外壳（仓库根 crate）：Windows + macOS
+# Rust 桌面外壳（仓库根 crate）：Windows + macOS + Linux
 
-Rust 外壳现支持两个平台，共用同一份编辑器产物（`editor/src/dist`）与站点契约：
+Rust 外壳现支持三个平台，共用同一份编辑器产物（`editor/src/dist`）与站点契约：
 
 | 平台 | 宿主实现 | WebView 引擎 | 状态 |
 |---|---|---|---|
 | Windows | `src/win.rs` + `host.rs` / `menu.rs` / `titlebar.rs` | WebView2（`windows` + `webview2-com`） | 与原行为一致 |
 | macOS（11+） | `src/mac.rs` | WKWebView（`wry` + `tao` + `objc2-app-kit`） | 首版，已配置 macOS CI 构建 |
+| Linux（x64；arm64 仅类型检查） | `src/linux.rs` | WebKitGTK 4.1（`wry` + `tao` + `gtk` + `webkit2gtk`） | v1.1.1 并入，GitHub Actions `build-linux` 在 Ubuntu 24.04 真实构建；未在带桌面的实机人工验证 |
 
 共享模块：`server.rs`（本地回环服务与反向代理）、`packs.rs`（资源包）、
 `bridge.rs`（注入脚本与消息解析）、`theme.rs`（主题推导）、`log.rs`（滚动日志）、
-`update.rs`（自动更新与更新通道）。
+`autostart.rs`（开机自启）、`update.rs`（自动更新与更新通道）。
 
 > 历史说明：仓库最初叫 `facesworld-exe`（Windows 专用），现已更名为 `facesworld-pc`
 > 并包含 macOS 版。桌面外壳先后有 C#（WinForms + WebView2）与 Rust 两套实现；
@@ -63,6 +64,10 @@ Rust 版把同样这些逻辑用 `windows` + `webview2-com` 绑定直接实现�
 | 开机自启 | 无 | `autostart.rs`（Windows `HKCU\...\Run` 的 `FacesWorld` 值 / macOS `~/Library/LaunchAgents/cc.gn0.facesworld.autostart.plist`），v1.1.0 新增 |
 | 单实例保护 | 无 | `win.rs`（`CreateMutexW` + `FindWindowW`）/ `mac.rs`（`flock` + `NSRunningApplication`），v1.1.0-alpha 新增 |
 | 手动检查更新 / 当前版本 / 上次更新 / 打开日志目录 | 无 | `update.rs`（`check_update`、`UpdateCheck`、`last-install.json`）+ `server.rs`（`/__update/check`、`/__update/open-log`）+ 站点设置页，v1.1.0-alpha 新增 |
+| Linux 宿主（WebKitGTK + GTK3：双视图、菜单栏、原生对话框、托盘状态图标、XDG 数据/状态目录） | 无 | `linux.rs`，v1.1.1 新增 |
+| Linux 开机自启（XDG Autostart desktop 项） | 无 | `autostart.rs`（`linux_autostart_path` / `linux_desktop_entry` / `apply`），v1.1.1 新增 |
+| Linux 单实例（`flock` + `SIGUSR1` 激活已运行实例） | 无 | `linux.rs`（`acquire_single_instance` / `activate_running_instance` / `install_activate_signal_handler`），v1.1.1 新增 |
+| Linux 自动更新（`<version>-linux-x64.tar.gz`，POSIX sh 脚本原子替换可执行文件） | 无 | `update.rs`（`Platform::LinuxX64` / `LinuxArm64`、`launch_linux_updater` / `linux_update_script`），v1.1.1 新增 |
 
 ## 目录结构
 
@@ -74,6 +79,7 @@ facesworld-pc/                （仓库根就是 Rust crate 根）
 │   ├── main.rs         入口：按平台分派到 win::run() / mac::run()
 │   ├── win.rs          Windows 宿主：窗口过程、App 状态、WebView2 生命周期、同步与关窗
 │   ├── mac.rs          macOS 宿主：tao 事件循环、wry/WKWebView、原生菜单与对话框、同步与关窗
+│   ├── linux.rs        Linux 宿主：tao 事件循环、wry/WebKitGTK、GTK 菜单栏/托盘/对话框、同步与关窗
 │   ├── host.rs         Win32 辅助：DPI、DWM、拖动、缩放热区、外部链接
 │   ├── titlebar.rs     自绘标题栏（GDI 绘制 + 命中测试）
 │   ├── menu.rs         跟随主题的 owner-draw 弹出菜单
@@ -82,12 +88,16 @@ facesworld-pc/                （仓库根就是 Rust crate 根）
 │   ├── bridge.rs       注入脚本常量、消息解析、URL 判定、文件名工具
 │   ├── update.rs       自动更新：版本比较、更新通道、下载与 SHA-256 校验、安装
 │   ├── theme.rs        颜色解析与 UiTheme 推导
-│   ├── log.rs          滚动日志
-│   └── appicon.ico     窗口/任务栏图标（由 editor/build-icons.mjs 生成）
+│   ├── log.rs          滚动日志（各平台路径不同）
+│   ├── autostart.rs    开机自启（Windows Run 值 / macOS LaunchAgent / Linux XDG Autostart）
+│   ├── appicon.ico     窗口/任务栏图标（由 editor/build-icons.mjs 生成）
+│   └── icons/hicolor/  Linux 桌面图标 PNG 阶梯（16–512）
 ├── Info.plist          macOS 应用包元信息（CFBundleIdentifier: cc.gn0.facesworld）
 ├── scripts/
 │   ├── bundle-macos.sh 在 macOS 上组装 Face's World.app 并 ad-hoc 签名、打 zip
-│   └── build-macos.sh  一键：构建编辑器 → 构建 Rust → 打包
+│   ├── build-macos.sh  一键：构建编辑器 → 构建 Rust → 打包
+│   ├── bundle-linux.sh 在 Linux 上组装便携目录（FacesWorld、启动脚本、桌面入口、图标）并打 tar.gz
+│   └── build-linux.sh  一键：构建编辑器 → 构建 Rust → 打包
 ├── installer/
 │   ├── FacesWorld.iss  Inno Setup 安装脚本（Rust 版单变体）
 │   └── build.ps1       Windows 安装包构建脚本：编辑器生产构建 → cargo release → ISCC
@@ -99,6 +109,8 @@ facesworld-pc/                （仓库根就是 Rust crate 根）
 
 仓库根还有 `.github/workflows/build-macos.yml`：在 GitHub 的 macOS runner 上
 真实编译 Apple Silicon 与 Intel 两个目标、跑单元测试与契约测试，并上传 zip 产物。
+`.github/workflows/build-linux.yml` 在 `ubuntu-24.04` 上安装 GTK3 / WebKitGTK 4.1 开发包，真实链接 x64 可执行文件、
+跑单元测试与宿主/编辑器契约测试并上传 tar.gz artifact；同时以 `aarch64-unknown-linux-gnu` 目标做 `cargo check` 交叉类型检查。
 
 ## 构建与运行
 
@@ -252,7 +264,20 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
   互斥体 / 锁随进程退出自动释放，更新安装时旧进程退出 → 安装器重启新进程不受影响。
 - **托盘提示与恢复（v1.1.0-alpha 新增）**：首次因「最小化到托盘」隐藏窗口时给一次提示（Windows `NIF_INFO` 气泡，macOS
   `requestUserAttention` 让 Dock 跳动）；托盘菜单含「显示 Face's World / 退出」；macOS 窗口隐藏后点击 Dock 图标（`Event::Reopen`）恢复窗口。
-- **`1.0.8-alpha` 已更名为 `1.1.0-alpha`**（v1.1.0 的测试版，预发布标签）：标签、GitHub Release 及其
+- **Linux 版（v1.1.1 并入）**：`src/linux.rs` 以 `tao` + `wry`（WebKitGTK 4.1）+ GTK3 实现三平台共享之外的宿主层：
+  - 两个 WebKitGTK WebView（维基 / 编辑器，独立数据目录 `webkit/`、`webkit-editor/`），编辑器按需创建；
+    注入脚本与消息处理复用 `bridge.rs`，`window.chrome.webview.postMessage` 经 `MAC_HOST_SHIM_SCRIPT` + wry IPC 转发；
+  - GTK 菜单栏（文件 / 编辑 / 视图 / 站点，站点项来自 `site_menu_items`）、GTK `MessageDialog` 安装/关窗确认（默认取消）、
+    `GtkStatusIcon` 托盘（首次隐藏给一次提示；没有托盘宿主时退回普通最小化）；
+  - 数据目录：`${XDG_DATA_HOME:-~/.local/share}/FacesWorld/`（可用 `FACESWORLD_STATE_DIR` 覆盖）；日志：
+    `${XDG_STATE_HOME:-~/.local/state}/FacesWorld/logs/app.log`；`XDG_*` 仅绝对路径有效；
+  - 开机自启：`${XDG_CONFIG_HOME:-~/.config}/autostart/cc.gn0.facesworld.autostart.desktop`（`Exec` 按 Desktop Entry 规范转义）；
+  - 单实例：state 目录下 `FacesWorld.lock` 的 `flock(LOCK_EX|LOCK_NB)`；第二实例读 pid、核对 `/proc/<pid>/comm` 后发 `SIGUSR1`，
+    已有实例经 200ms 的 glib 定时器检查原子标志后从托盘/最小化恢复并聚焦；
+  - 自动更新：平台资产 `<version>-linux-x64.tar.gz` / `<version>-linux-arm64.tar.gz`，下载校验 SHA-256 后写独立 POSIX sh 脚本：
+    等旧进程退出 → `tar -xzf` → 找包内 `FacesWorld` → 备份旧文件 → 同目录 `cp` + `mv` 原子替换 → 启动新版本，
+    1 秒内退出则恢复旧版本；只替换可执行文件，不碰用户数据；
+  - 打开外部链接 / 日志目录：`xdg-open`（外部链接回落 `gio open`），只接受 http/https、不经过 shell。- **`1.0.8-alpha` 已更名为 `1.1.0-alpha`**（v1.1.0 的测试版，预发布标签）：标签、GitHub Release 及其
   三个资产文件名同步更名（资产字节未变）；crate / `package.json` / 安装脚本 / 文档均使用 `1.1.0-alpha`。
   注意：该 Release 的资产是更名前从 `db67028` 构建的，二进制内嵌版本串仍为构建时的 `1.0.8-alpha` / `1.0.8`。
 - 当前环境无法解析 `facesworld.gn0.cc`（DNS 失败），因此线上站点的完整联调未在
@@ -299,7 +324,7 @@ GNU 目标下 `webview2-com` 动态加载 `WebView2Loader.dll`，`build.rs` 会�
     **类型检查通过**（需 `DOCS_RS=1` 绕过 `objc2-exception-helper` 的 Objective-C 编译步骤，
     该 crate 仅在链接阶段需要；本机无 Apple SDK/链接器，不能产出二进制）。
   - `node --test tests/rust-contracts.mjs`：14 项契约测试通过（含新增的 macOS 宿主契约；
-    加入更新与设置接口后为 16 项；再加入单实例保护 / 手动检查更新 / 托盘提示 / 日志目录契约后为 19 项）。
+    加入更新与设置接口后为 16 项；再加入单实例保护 / 手动检查更新 / 托盘提示 / 日志目录契约后为 19 项；合并 Linux 宿主后为 22 项（新增 Linux 宿主 / 安全边界 / 单实例与自启更新 3 项）；Rust 单元测试为 58 项通过、1 项 ignored）。
 - **GitHub Actions（macos-latest）**：`.github/workflows/build-macos.yml` 在真实 macOS 上执行
   `cargo test --locked`、`node --test tests/rust-contracts.mjs`、`bundle-macos.sh`（真实链接
   arm64 与 x64 两个二进制、ad-hoc 签名、zip 打包），并上传 artifact。

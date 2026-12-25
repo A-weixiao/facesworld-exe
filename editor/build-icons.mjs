@@ -58,6 +58,16 @@ const TARGETS = [
     icoSizes: [16, 24, 32, 48, 64, 128, 256],
   },
 
+  // Linux 桌面图标：hicolor 主题的 PNG 尺寸阶梯（16..512），由 scripts/bundle-linux.sh 安装到
+  // <prefix>/share/icons/hicolor/<size>x<size>/apps/cc.gn0.facesworld.png 与桌面入口引用。
+  ...[16, 24, 32, 48, 64, 128, 256, 512].map(function (size) {
+    return {
+      dest: path.join(__dirname, '..', 'src', 'icons', 'hicolor', size + 'x' + size, 'apps', 'cc.gn0.facesworld.png'),
+      kind: 'png',
+      size: size,
+    };
+  }),
+
   // ---- Android ----
   //
   // Android 不接受 SVG 作为启动图标（Resources 系统只认位图），

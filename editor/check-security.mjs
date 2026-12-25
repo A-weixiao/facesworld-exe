@@ -27,6 +27,7 @@ function readRust(name) {
 
 const win = readRust('win.rs');
 const mac = readRust('mac.rs');
+const linux = readRust('linux.rs');
 const bridge = readRust('bridge.rs');
 const server = readRust('server.rs');
 const packs = readRust('packs.rs');
@@ -134,6 +135,12 @@ console.log('\n【外部链接白名单】\n');
     'macOS 的 open_external 同样校验 scheme',
     /fn open_external\(url: &str\)[\s\S]{0,300}starts_with\("http:\/\/"\) \|\| lower\.starts_with\("https:\/\/"\)/.test(mac),
   );
+
+  check(
+    'Linux 的 open_external 同样校验 scheme（xdg-open / gio 仅接单个 URL 参数）',
+    /fn open_external\(url: &str\)[\s\S]{0,300}starts_with\("http:\/\/"\) \|\| lower\.starts_with\("https:\/\/"\)/.test(linux) &&
+      /Command::new\(program\)\s*\.args\(&args\)/.test(linux),
+  );
 }
 
 // ============================================================
@@ -170,6 +177,22 @@ console.log('\n【资源包下载】\n');
     '拒绝时保持不接管（交给浏览器正常下载）',
     /if !confirm_install_pack\(&name\) \{\s*return false;/.test(mac),
   );
+
+  check(
+    'Linux 同样要求确认、只接管本站来源、拒绝时返回 false',
+    /fn confirm_install_pack/.test(linux) &&
+      /!is_site_url\(&uri, &dl_site\)/.test(linux) &&
+      /if !confirm_install_pack\(&name\) \{\s*return false;/.test(linux),
+  );
+  check(
+    'Linux 确认框默认按钮为取消（GTK MessageDialog，第二个按钮才安装）',
+    /dialog\.add_button\("取消", gtk::ResponseType::Cancel\);\s*dialog\.add_button\("安装", gtk::ResponseType::Accept\);\s*dialog\.set_default_response\(gtk::ResponseType::Cancel\);/.test(linux) &&
+      /answer == gtk::ResponseType::Accept/.test(linux),
+  );
+  check(
+    'Linux 下载完成回调重新扫描并通知编辑器',
+    /with_download_completed_handler/.test(linux) && /__fwReloadPacks/.test(linux),
+  );
 }
 
 // ============================================================
@@ -197,6 +220,16 @@ console.log('\n【关窗保护】\n');
   check(
     '确认框默认按钮为取消（关窗，macOS）',
     /fn confirm_close_with_unsaved[\s\S]{0,600}NSAlertSecondButtonReturn/.test(mac),
+  );
+
+  check(
+    '关窗时检查脏文件（Linux）',
+    /fn check_dirty_before_close[\s\S]{0,400}DIRTY_COUNT_SCRIPT/.test(linux) &&
+      /__fwHostState/.test(linux),
+  );
+  check(
+    '确认框默认按钮为取消（关窗，Linux）',
+    /fn confirm_close_with_unsaved[\s\S]{0,700}gtk::ResponseType::Cancel/.test(linux),
   );
 }
 
@@ -255,6 +288,10 @@ console.log('\n【基础安全】\n');
   check('令牌用 CSPRNG 生成', /getrandom::getrandom/.test(server));
   check('令牌比较用固定时间算法', /constant_time_eq/.test(server));
   check('没有关闭 Web 安全', !/disable-web-security/i.test(win));
+  check('Linux 不把令牌拼进 URL', !/__fw_token=/.test(codeOnly(linux)));
+  check('Linux 通过初始化脚本注入令牌', /with_initialization_script\(editor_bootstrap_script/.test(linux) && /with_initialization_script\(bootstrap\)/.test(linux));
+  check('Linux 只同步本站域 Cookie 且登出清空代理会话', /fn sync_session_to_editor[\s\S]{0,900}ends_with\(&site_host\)/.test(linux) && /fn site_logout[\s\S]{0,400}clear_session_cookies\(\)/.test(linux));
+  check('Linux 单实例锁在启动本地服务之前获取', (() => { const run = linux.indexOf('pub(crate) fn run()'); const a = linux.indexOf('acquire_single_instance(&state_dir)', run); const b = linux.indexOf('ensure_server(&home_url, &packs, &state_dir)', run); return a > 0 && b > 0 && a < b; })());
   check('zip-slip 防护在位', /path_starts_with_ignore_case|normalize_path/.test(packs) && /压缩包内含非法路径/.test(packs));
   check(
     '预览 iframe 未开 allow-scripts',

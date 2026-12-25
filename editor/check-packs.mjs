@@ -80,7 +80,9 @@ function check(name, ok, detail) {
 
 server.listen(0, '127.0.0.1', async function () {
   const sitePort = server.address().port;
-  const browser = await chromium.launch({ channel: 'msedge' });
+const browser = await chromium.launch(
+  process.platform === 'linux' ? { args: ['--no-sandbox'] } : { channel: 'msedge' },
+);
 
   // ============================================================
   // A. 带 __fw_host：应判定为应用并注入

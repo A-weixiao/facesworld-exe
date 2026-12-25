@@ -59,7 +59,9 @@ function check(name, ok, detail) {
 
 server.listen(0, '127.0.0.1', async function () {
   const port = server.address().port;
-  const browser = await chromium.launch({ channel: 'msedge' });
+const browser = await chromium.launch(
+  process.platform === 'linux' ? { args: ['--no-sandbox'] } : { channel: 'msedge' },
+);
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
 
   await page.route('**/api/**', function (route) {

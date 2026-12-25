@@ -208,10 +208,12 @@ async function run() {
   // 用系统 Edge 而不是 Playwright 自带的 Chromium：
   // 应用运行在 WebView2 里，WebView2 就是 Edge 的 Chromium 内核，
   // 用同内核验证才能反映真实表现。
-  const browser = await chromium.launch({
-    channel: 'msedge',
-    args: ['--disable-features=msEdgeSidebarV2'],
-  });
+  // Linux 没有系统 Edge：使用 Playwright 自带的 Chromium（需先 npx playwright install chromium）。
+  const browser = await chromium.launch(
+    process.platform === 'linux'
+      ? { args: ['--no-sandbox'] }
+      : { channel: 'msedge', args: ['--disable-features=msEdgeSidebarV2'] },
+  );
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 
   const errors = [];

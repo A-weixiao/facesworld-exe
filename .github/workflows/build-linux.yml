@@ -1,0 +1,120 @@
+name: build-linux
+
+# 在 Ubuntu runner 上真实编译并验证 Linux 版：
+#   · Rust 单元测试 + 宿主契约测试 + 编辑器安全检查
+#   · 交叉检查 x86_64 与 aarch64 两个目标（编译 + 单元测试）
+#   · 组装便携目录并产出可下载的 tar.gz（手动触发时同时作为 artifact 上传）
+#
+# 触发：手动（workflow_dispatch）、推送到 main 且改动涉及 Linux 宿主/共享模块、PR。
+# 说明：发布用的正式包仍走 GitHub Release，资产由手动触发时的 artifact 下载后上传。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'scripts/**'
+      - 'editor/src/**'
+      - 'editor/build.mjs'
+      - 'editor/build-icons.mjs'
+      - 'editor/package.json'
+      - 'editor/package-lock.json'
+      - '.github/workflows/build-linux.yml'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'scripts/**'
+      - '.github/workflows/build-linux.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Linux 系统依赖（GTK3 / WebKitGTK 4.1）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libgdk-pixbuf-2.0-dev \
+            libssl-dev file
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+
+      - name: 构建编辑器（生产产物，内嵌进可执行文件）
+        working-directory: editor
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Rust 单元测试（宿主共享逻辑）
+        if: matrix.arch == 'x64'
+        run: cargo test --locked
+
+      - name: Rust 类型检查（arm64 交叉；仅编译检查，不产出 arm64 包）
+        if: matrix.arch == 'arm64'
+        run: cargo check --locked --target aarch64-unknown-linux-gnu
+
+      - name: 宿主契约测试与编辑器安全检查
+        if: matrix.arch == 'x64'
+        run: |
+          node --test tests/rust-contracts.mjs
+          node --test tests/unit/script-section.mjs tests/host-contracts.mjs
+          ( cd editor && node check-security.mjs && node check-app-sync.mjs && node check-site-auth.mjs && node check-mutation.mjs )
+
+      - name: 构建并打包 Linux 便携版
+        if: matrix.arch == 'x64'
+        run: bash scripts/bundle-linux.sh --target ${{ matrix.target }}
+
+      - name: 检查产物
+        if: matrix.arch == 'x64'
+        run: |
+          BIN="dist/linux/FacesWorld-linux-x64/FacesWorld"
+          test -x "$BIN"
+          test -x dist/linux/FacesWorld-linux-x64/facesworld
+          file "$BIN"
+          ldd "$BIN" | tee /tmp/fw-ldd.txt
+          # 不允许依赖 WebView2 / Windows DLL；编辑器资源内嵌标记必须在二进制里
+          ! grep -qi 'webview2\|\.dll' /tmp/fw-ldd.txt
+          grep -a -q '__editor/' "$BIN"
+          grep -a -q '__fwHostState' "$BIN"
+          tar -tzf dist/linux/*-linux-x64.tar.gz
+          ls -lh dist/linux/
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'x64'
+        with:
+          name: facesworld-linux-x64
+          path: dist/linux/*-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 14

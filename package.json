@@ -1,8 +1,8 @@
 {
   "name": "facesworld-pc",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
-  "description": "Face's World 维基桌面端（Rust 外壳，Windows + macOS；只有测试与构建入口脚本）",
+  "description": "Face's World 维基桌面端（Rust 外壳，Windows + macOS + Linux；只有测试与构建入口脚本）",
   "scripts": {
     "test": "npm run test:host && npm run test:editor",
     "test:host": "node --test tests/unit/script-section.mjs tests/host-contracts.mjs",
@@ -11,6 +11,8 @@
     "build": "cargo build --release",
     "build:rust": "cargo build --release",
     "build:mac": "bash scripts/build-macos.sh",
+    "build:linux": "bash scripts/build-linux.sh",
+    "test:linux": "node --test tests/rust-contracts.mjs",
     "test:mac": "node --test tests/rust-contracts.mjs",
     "build:editor": "cd editor && npm run build",
     "build:editor:selfcheck": "cd editor && npm run build:selfcheck",

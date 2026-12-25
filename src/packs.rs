@@ -4,7 +4,10 @@
 //   { "id", "name", "version", "author", "description",
 //     "site": { "css": [...], "js": [...] }, "app": { "css": [...], "js": [...] } }
 //
-// zip 解压到 %LOCALAPPDATA%\FacesWorld\packs\<包名>-<内容哈希>\，用内容哈希做目录名。
+// zip 解压到各平台的用户数据目录 FacesWorld/packs/<包名>-<内容哈希>/，用内容哈希做目录名：
+//   Windows：%LOCALAPPDATA%\FacesWorld\packs\
+//   macOS：  ~/Library/Application Support/FacesWorld/packs/
+//   Linux：  ${XDG_DATA_HOME:-~/.local/share}/FacesWorld/packs/
 
 use std::fs;
 use std::io::{Read, Write};
@@ -372,6 +375,7 @@ impl ResourcePackStore {
 /// 每用户应用数据根目录：
 ///   Windows: %LOCALAPPDATA%
 ///   macOS:   ~/Library/Application Support
+///   Linux:   $XDG_DATA_HOME（缺省或非绝对路径时 ~/.local/share）
 pub fn local_app_data() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -380,11 +384,34 @@ pub fn local_app_data() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."));
         return home.join("Library").join("Application Support");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        return linux_data_home(
+            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        );
+    }
+    #[cfg(target_os = "windows")]
     {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+/// Linux XDG 数据根目录：XDG_DATA_HOME 必须是绝对路径才生效，否则回落到 ~/.local/share。
+/// 没有 HOME 时退回当前目录，保证程序仍能启动（与 Windows 缺少 LOCALAPPDATA 时一致）。
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_data_home(xdg_data_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = xdg_data_home {
+        if dir.is_absolute() && !dir.as_os_str().is_empty() {
+            return dir;
+        }
+    }
+    match home {
+        Some(home) if !home.as_os_str().is_empty() => home.join(".local").join("share"),
+        _ => PathBuf::from("."),
     }
 }
 

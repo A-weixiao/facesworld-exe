@@ -403,3 +403,123 @@ test('托盘：首次最小化到托盘有一次提示；菜单有显示与退�
   assert.match(mac, /requestUserAttention/);
   assert.match(mac, /Event::Reopen/);
 });
+
+// ============================================================
+// Linux 宿主（v1.1.1 并入）
+// ============================================================
+
+test('Linux 宿主：main 分派 + Cargo 依赖 / 特性 / 打包脚本与 CI', () => {
+  assert.match(main, /#\[cfg\(target_os = "linux"\)\]\s*\n\s*mod linux;/);
+  assert.match(main, /linux::run\(\)/);
+  const cargo = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
+  assert.match(cargo, /\[target\.'cfg\(target_os = "linux"\)'\.dependencies\]/);
+  assert.match(cargo, /rustls-tls/);
+  assert.match(cargo, /wry = \{ version = "0\.58", default-features = false, features = \["os-webview", "x11"\] \}/);
+  assert.match(cargo, /tao = \{ version = "0\.38", default-features = false, features = \["rwh_06", "x11"\] \}/);
+  assert.match(cargo, /^gtk = "0\.19"/m);
+  assert.match(cargo, /^webkit2gtk = "3"/m);
+  assert.match(cargo, /^libc = "0\.2"/m);
+  // 编辑器资源在 Linux 上同样内嵌；WebView2Loader.dll 只在 Windows 复制
+  const build = fs.readFileSync(path.join(ROOT, 'build.rs'), 'utf8');
+  assert.match(build, /CARGO_CFG_TARGET_OS.*==.*Ok\("windows"\)/);
+  for (const rel of ['scripts/build-linux.sh', 'scripts/bundle-linux.sh', '.github/workflows/build-linux.yml']) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), rel + ' 应存在');
+  }
+  const wf = fs.readFileSync(path.join(ROOT, '.github/workflows/build-linux.yml'), 'utf8');
+  assert.match(wf, /runs-on: ubuntu-24\.04/);
+  assert.match(wf, /libwebkit2gtk-4\.1-dev/);
+  assert.match(wf, /cargo test --locked/);
+  assert.match(wf, /cargo check --locked --target aarch64-unknown-linux-gnu/);
+  assert.match(wf, /bundle-linux\.sh --target/);
+  assert.match(wf, /facesworld-linux-x64/);
+  for (const size of ['16x16', '24x24', '32x32', '48x48', '64x64', '128x128', '256x256', '512x512']) {
+    assert.ok(fs.existsSync(path.join(ROOT, 'src', 'icons', 'hicolor', size, 'apps', 'cc.gn0.facesworld.png')), size + ' 图标缺失');
+  }
+});
+
+test('Linux 宿主：双 WebView、注入脚本、会话 / 主题同步与安全边界', () => {
+  const linux = read('linux.rs');
+  // 双视图：维基 + 编辑器，编辑器使用本地回环地址、独立 WebContext、注入令牌（不进 URL）
+  assert.match(linux, /fn start_wiki\(&mut self\)/);
+  assert.match(linux, /fn show_editor\(&mut self\)/);
+  assert.match(linux, /WebViewBuilder::new_with_web_context/);
+  assert.match(linux, /format!\("http:\/\/127\.0\.0\.1:\{\}\/__editor\/", port\)/);
+  assert.match(linux, /editor_bootstrap_script\(&token\)/);
+  assert.match(linux, /MAC_HOST_SHIM_SCRIPT/);
+  assert.match(linux, /with_initialization_script\(bootstrap\)/);
+  // 不把令牌拼进 URL
+  assert.ok(!/__fw_token=/.test(linux.replace(/__fw_token=\{\}/g, '')), 'Linux 宿主不应把令牌拼进 URL');
+  // 同步
+  assert.match(linux, /fn sync_session_to_editor\(&mut self\)/);
+  assert.match(linux, /fn push_theme_to_editor\(&mut self\)/);
+  assert.match(linux, /__fwApplyHostTheme/);
+  assert.match(linux, /fn site_logout\(&mut self\)/);
+  assert.match(linux, /clear_session_cookies\(\)/);
+  // 安全边界：外链只放行 http/https，经 xdg-open / gio（不经过 shell）
+  assert.match(linux, /fn open_external\(url: &str\)/);
+  assert.match(linux, /lower\.starts_with\("http:\/\/"\) \|\| lower\.starts_with\("https:\/\/"\)/);
+  assert.match(linux, /\("xdg-open", vec!\[url\]\)/);
+  // 下载拦截：仅本站 + 确认后落盘 resourcepacks；确认对话框默认取消
+  assert.match(linux, /confirm_install_pack/);
+  assert.match(linux, /!is_site_url\(&uri, &dl_site\)/);
+  assert.match(linux, /with_download_started_handler/);
+  assert.match(linux, /with_download_completed_handler/);
+  assert.match(linux, /__fwReloadPacks/);
+  assert.match(linux, /gtk::MessageDialog::new/);
+  assert.match(linux, /dialog\.set_default_response\(gtk::ResponseType::Cancel\)/);
+  // 关窗脏检查
+  assert.match(linux, /fn check_dirty_before_close\(&mut self\)/);
+  assert.match(linux, /DIRTY_COUNT_SCRIPT/);
+  assert.match(linux, /__fwHostState/);
+});
+
+test('Linux 宿主：单实例 flock + SIGUSR1、GTK 托盘 / 菜单、XDG 自启、自动更新脚本', () => {
+  const linux = read('linux.rs');
+  const upd = read('update.rs');
+  const auto = read('autostart.rs');
+  const log = read('log.rs');
+  const packs = read('packs.rs');
+  // 单实例：在启动本地服务前获取锁；第二实例发 SIGUSR1；已有实例由 glib 定时器恢复窗口
+  const run = linux.indexOf('pub(crate) fn run()');
+  assert.ok(run > 0);
+  assert.ok(linux.indexOf('acquire_single_instance(&state_dir)', run) > 0);
+  assert.ok(linux.indexOf('acquire_single_instance(&state_dir)', run) < linux.indexOf('ensure_server(', run), 'Linux 单实例锁在启动本地服务之前获取');
+  assert.match(linux, /libc::flock\(fd, libc::LOCK_EX \| libc::LOCK_NB\)/);
+  assert.match(linux, /libc::kill\(pid, libc::SIGUSR1\)/);
+  assert.match(linux, /\/proc\/\{\}\/comm/);
+  assert.match(linux, /fn on_activate_signal/);
+  assert.match(linux, /glib::timeout_add_local\(.*from_millis\(200\)/);
+  // 托盘：没有宿主时退回普通最小化；有托盘时隐藏并提供菜单「显示 / 退出」
+  assert.match(linux, /gtk_status_icon_new_from_pixbuf/);
+  assert.match(linux, /gtk_status_icon_is_embedded/);
+  assert.match(linux, /显示 Face's World/);
+  assert.match(linux, /退出 Face's World/);
+  assert.match(linux, /tray_hint_shown/);
+  assert.match(linux, /gtk_menu_popup_at_pointer/);
+  // 编辑器关闭按钮 / 退出同样走未保存确认
+  assert.match(linux, /fn request_exit\(&mut self\)/);
+  assert.match(linux, /fn quit_from_tray\(&mut self\)/);
+  // XDG Autostart
+  assert.match(auto, /LINUX_AUTOSTART_FILE: &str = "cc\.gn0\.facesworld\.autostart\.desktop"/);
+  assert.match(auto, /pub fn linux_autostart_path/);
+  assert.match(auto, /pub fn linux_desktop_entry/);
+  assert.match(auto, /\[Desktop Entry\]/);
+  assert.match(auto, /X-GNOME-Autostart-enabled=true/);
+  assert.match(auto, /target_os = "linux"/);
+  assert.match(auto, /XdgDesktopEntry|#\[?test\]?[\s\S]*linux_desktop_entry_quotes_and_escapes_exec/);
+  // XDG 数据 / 日志目录
+  assert.match(packs, /pub fn linux_data_home/);
+  assert.match(packs, /"XDG_DATA_HOME"/);
+  assert.match(log, /pub fn linux_log_dir/);
+  assert.match(log, /"XDG_STATE_HOME"/);
+  // 更新：Linux 平台 / 资产 / 脚本
+  assert.match(upd, /LinuxX64,/);
+  assert.match(upd, /LinuxArm64,/);
+  assert.match(upd, /Platform::LinuxX64 => vec!\[format!\("\{\}-linux-x64\.tar\.gz", v\)\]/);
+  assert.match(upd, /Platform::LinuxArm64 => vec!\[format!\("\{\}-linux-arm64\.tar\.gz", v\)\]/);
+  assert.match(upd, /n\.ends_with\("\.tar\.gz"\) && n\.contains\("-linux-"\)/);
+  assert.match(upd, /pub fn launch_linux_updater\(tar_path: &Path\) -> Result<\(\), String>/);
+  assert.match(upd, /pub fn linux_update_script\(tar: &Path, exe_path: &Path\) -> Result<String, String>/);
+  assert.match(upd, /tar -xzf "\$TAR" -C "\$TMP"/);
+  assert.match(linux, /launch_linux_updater\(&ready\.path\)/);
+});

@@ -35,7 +35,7 @@
 //   读到无法识别的值时回落到默认正式版。
 //
 // 发布约定（发版时遵守）：
-//   · 只有包含 Rust 桌面版资产（`*-rust.exe` 或 `*-macos-*.zip`）的 Release 才被视为本应用的发布；
+//   · 只有包含 Rust 桌面版资产（`*-rust.exe`、`*-macos-*.zip` 或 `*-linux-*.tar.gz`）的 Release 才被视为本应用的发布；
 //     C# 稳定版（只带 `1.0.8.exe` 之类资产）会被忽略，不会误当成新版本。
 //   · 当前版本是预发布（1.1.0-alpha）时，可收到更高的预发布或正式版；
 //     稳定版只接收正式版（忽略 prerelease / 带 -beta 等后缀的版本）。
@@ -43,8 +43,12 @@
 //       Windows x64 : FacesWorld-<version>-windows-x64-rust.exe（Inno Setup 安装包）
 //       macOS arm64 : <version>-macos-arm64.zip
 //       macOS x64   : <version>-macos-x64.zip
+//       Linux x64   : <version>-linux-x64.tar.gz（便携目录：FacesWorld 可执行文件 + 图标 + 桌面入口 + 启动脚本）
+//       Linux arm64 : <version>-linux-arm64.tar.gz
 //     兼容早期 Windows 命名 FacesWorld-<version>-rust.exe。
 //   · 资产必须带 sha256 digest；缺失则跳过该资产（宁可不更新，也不装无法校验的包）。
+//   · Linux 的安装动作是解压 tar.gz 到临时目录，确认 FacesWorld 可执行文件存在后，
+//     经 POSIX sh 脚本在旧进程退出后原子替换可执行文件、保留 data/ 用户数据并重启。
 
 use std::fs;
 use std::io::{Read, Write};
@@ -189,6 +193,8 @@ pub enum Platform {
     WindowsX64,
     MacArm64,
     MacX64,
+    LinuxX64,
+    LinuxArm64,
 }
 
 impl Platform {
@@ -201,9 +207,17 @@ impl Platform {
         {
             return Some(Platform::MacArm64);
         }
-        #[cfg(all(target_os = "macos", target_arch = "x64"))]
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         {
             return Some(Platform::MacX64);
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            return Some(Platform::LinuxX64);
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            return Some(Platform::LinuxArm64);
         }
         #[allow(unreachable_code)]
         None
@@ -472,12 +486,14 @@ fn asset_from_json(v: &Value) -> Option<ReleaseAsset> {
     Some(ReleaseAsset { name, size, digest_sha256, download_url })
 }
 
-/// 该 Release 是否是 Rust 桌面版的发布（带 Rust 安装包或 macOS 应用包）。
+/// 该 Release 是否是 Rust 桌面版的发布（带 Rust 安装包、macOS 应用包或 Linux 便携包）。
 /// C# 稳定版只有 `1.0.8.exe` 之类资产，会被排除，避免把 C# 稳定版误判为 Rust 预览版的更新。
 pub fn is_rust_release(release: &ReleaseInfo) -> bool {
     release.assets.iter().any(|a| {
         let n = a.name.to_ascii_lowercase();
-        n.ends_with("-rust.exe") || (n.ends_with(".zip") && n.contains("-macos-"))
+        n.ends_with("-rust.exe")
+            || (n.ends_with(".zip") && n.contains("-macos-"))
+            || (n.ends_with(".tar.gz") && n.contains("-linux-"))
     })
 }
 
@@ -536,6 +552,8 @@ pub fn asset_name_candidates(version: &Version, platform: Platform) -> Vec<Strin
         ],
         Platform::MacArm64 => vec![format!("{}-macos-arm64.zip", v)],
         Platform::MacX64 => vec![format!("{}-macos-x64.zip", v)],
+        Platform::LinuxX64 => vec![format!("{}-linux-x64.tar.gz", v)],
+        Platform::LinuxArm64 => vec![format!("{}-linux-arm64.tar.gz", v)],
     }
 }
 
@@ -781,10 +799,97 @@ echo "[$(date '+%Y-%m-%d %H:%M:%S')] 更新完成并已重新打开 $TARGET"
     ))
 }
 
-/// POSIX shell 单引号转义（供 macOS 更新脚本使用）。
-#[cfg(target_os = "macos")]
+/// POSIX shell 单引号转义（供 macOS / Linux 更新脚本使用）。
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Linux：下载的是 tar.gz（内含 FacesWorld 可执行文件、启动脚本、桌面入口与图标）。
+/// 写一个独立 POSIX sh 更新脚本：等旧进程退出 → 解压到临时目录并检查可执行文件 →
+/// 备份当前可执行文件 → 用同目录 rename 原子替换 → 失败时恢复旧版本 → 重新启动。
+/// 只替换程序文件；用户数据（XDG 数据目录里的 window.json、resourcepacks、packs 等）完全不动。
+#[cfg(target_os = "linux")]
+pub fn launch_linux_updater(tar_path: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let script = linux_update_script(tar_path, &exe)?;
+    let script_path = std::env::temp_dir().join(format!("facesworld-update-{}.sh", std::process::id()));
+    fs::write(&script_path, script).map_err(|e| format!("写入更新脚本失败：{}", e))?;
+    std::process::Command::new("/bin/sh")
+        .arg(&script_path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动更新脚本失败：{}", e))
+}
+
+/// 生成 Linux 的更新脚本（拆出来便于测试/检查）。脚本只使用 POSIX sh + tar/mktemp/cp/mv/rm/sleep。
+#[cfg(any(target_os = "linux", test))]
+pub fn linux_update_script(tar: &Path, exe_path: &Path) -> Result<String, String> {
+    let t = shell_quote(&tar.to_string_lossy());
+    let e = shell_quote(&exe_path.to_string_lossy());
+    let dir = exe_path
+        .parent()
+        .ok_or_else(|| "无法确定可执行文件所在目录".to_string())?;
+    let d = shell_quote(&dir.to_string_lossy());
+    let state_base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty() && std::path::Path::new(v).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let log_path = state_base.join("FacesWorld").join("update.log");
+    let l = shell_quote(&log_path.to_string_lossy());
+    Ok(format!(
+        r#"#!/bin/sh
+# Face's World Linux 自动更新：等待旧进程退出，解压新版本并原子替换可执行文件后重新启动
+set -u
+TAR={t}
+EXE={e}
+DIR={d}
+LOG={l}
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+exec >>"$LOG" 2>&1
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] 开始更新：$TAR -> $EXE"
+PID=$PPID
+# 等旧进程退出（最多 20 秒）
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i+1)); done
+if kill -0 "$PID" 2>/dev/null; then echo "旧进程未在 20 秒内退出，放弃更新"; exit 1; fi
+TMP="$(mktemp -d /tmp/facesworld-update.XXXXXX)" || exit 1
+trap 'rm -rf "$TMP"' EXIT
+if ! tar -xzf "$TAR" -C "$TMP"; then echo "解压更新包失败"; exit 1; fi
+NEW="$(find "$TMP" -maxdepth 2 -type f -name FacesWorld | head -n 1)"
+if [ ! -f "$NEW" ]; then echo "更新包里没有 FacesWorld 可执行文件"; exit 1; fi
+chmod 0755 "$NEW" || exit 1
+BACKUP="$TMP/FacesWorld.previous"
+if ! cp -p "$EXE" "$BACKUP"; then echo "备份旧版本失败，放弃更新"; exit 1; fi
+# 先复制到同目录临时文件再 rename：同一文件系统内原子替换，避免半截可执行文件
+STAGED="$DIR/.FacesWorld.update.$$"
+if ! cp -p "$NEW" "$STAGED"; then echo "写入新版本失败"; rm -f "$STAGED"; exit 1; fi
+if ! mv -f "$STAGED" "$EXE"; then echo "替换可执行文件失败"; rm -f "$STAGED"; exit 1; fi
+"$EXE" >/dev/null 2>&1 &
+NEWPID=$!
+sleep 1
+if kill -0 "$NEWPID" 2>/dev/null; then
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] 更新完成并已重新启动 $EXE"
+  exit 0
+fi
+wait "$NEWPID"
+RC=$?
+echo "新版本启动失败（退出码 $RC），恢复旧版本"
+if cp -p "$BACKUP" "$EXE"; then
+  "$EXE" >/dev/null 2>&1 &
+  echo "已恢复旧版本并重新启动"
+else
+  echo "恢复旧版本失败，请手动重新安装：$EXE"
+fi
+exit 1
+"#,
+        t = t,
+        e = e,
+        d = d,
+        l = l
+    ))
 }
 
 // ============================================================
@@ -1208,7 +1313,7 @@ mod tests {
     #[test]
     fn ignores_csharp_only_releases() {
         let sha = "d".repeat(64);
-        // 真实线上情况：当前是正式版 1.1.0；列表里有 C# 稳定版 v1.0.8（只有 1.0.8.exe，被忽略）、
+        // 真实线上情况：当前是正式版 1.1.1；列表里有 C# 稳定版 v1.0.8（只有 1.0.8.exe，被忽略）、
         // 更早的 Rust 预览 v1.0.9-alpha（比当前旧）与自己的旧测试版 v1.1.0-alpha（更名前的测试版，比当前旧）
         // → 没有新版本，什么也不发生。
         let cur = Version::parse(CURRENT_VERSION).unwrap();
@@ -1227,10 +1332,11 @@ mod tests {
         ];
         assert!(pick_latest_update(&cur, &list, UpdateChannel::Beta).is_none());
         assert!(pick_latest_update(&cur, &list, UpdateChannel::Stable).is_none());
-        // 同版本的正式版 v1.1.0（与当前相同）也不算新版本
+        // 当前正式版 v1.1.1 与更早的 v1.1.0（都已不新于当前）也不算新版本
         let with_same = {
             let mut l = list.clone();
             l.push(release_json("v1.1.0", false, false, vec![("FacesWorld-1.1.0-windows-x64-rust.exe", 100, Some(&sha))]));
+            l.push(release_json("v1.1.1", false, false, vec![("FacesWorld-1.1.1-windows-x64-rust.exe", 100, Some(&sha))]));
             l
         };
         assert!(pick_latest_update(&cur, &with_same, UpdateChannel::Beta).is_none());
@@ -1238,12 +1344,12 @@ mod tests {
         // 一旦发布了更高的版本（带 Rust 资产）：正式版通道只收正式版，测试版通道收更高的预发布
         let with_newer = {
             let mut l = list.clone();
-            l.push(release_json("v1.1.1", false, false, vec![("FacesWorld-1.1.1-windows-x64-rust.exe", 100, Some(&sha))]));
-            l.push(release_json("v1.1.2-alpha", true, false, vec![("FacesWorld-1.1.2-alpha-windows-x64-rust.exe", 100, Some(&sha))]));
+            l.push(release_json("v1.1.2", false, false, vec![("FacesWorld-1.1.2-windows-x64-rust.exe", 100, Some(&sha))]));
+            l.push(release_json("v1.1.3-alpha", true, false, vec![("FacesWorld-1.1.3-alpha-windows-x64-rust.exe", 100, Some(&sha))]));
             l
         };
-        assert_eq!(pick_latest_update(&cur, &with_newer, UpdateChannel::Stable).unwrap().version.to_string(), "1.1.1");
-        assert_eq!(pick_latest_update(&cur, &with_newer, UpdateChannel::Beta).unwrap().version.to_string(), "1.1.2-alpha");
+        assert_eq!(pick_latest_update(&cur, &with_newer, UpdateChannel::Stable).unwrap().version.to_string(), "1.1.2");
+        assert_eq!(pick_latest_update(&cur, &with_newer, UpdateChannel::Beta).unwrap().version.to_string(), "1.1.3-alpha");
     }
 
     #[test]
@@ -1289,6 +1395,54 @@ mod tests {
         assert_eq!(select_asset(&rel, Platform::WindowsX64).unwrap().name, "FacesWorld-1.0.9-windows-x64-rust.exe");
         assert_eq!(select_asset(&rel, Platform::MacArm64).unwrap().name, "1.0.9-macos-arm64.zip");
         assert_eq!(select_asset(&rel, Platform::MacX64).unwrap().name, "1.0.9-macos-x64.zip");
+    }
+
+    #[test]
+    fn picks_linux_asset_by_name_and_ignores_wrong_arch() {
+        let sha = "c".repeat(64);
+        let rel = pick_latest_update(
+            &Version::parse("1.1.0").unwrap(),
+            &[release_json(
+                "v1.2.0",
+                false,
+                false,
+                vec![
+                    ("FacesWorld-1.2.0-windows-x64-rust.exe", 1000, Some(&sha)),
+                    ("1.2.0-macos-arm64.zip", 2000, Some(&sha)),
+                    ("1.2.0-macos-x64.zip", 3000, Some(&sha)),
+                    ("1.2.0-linux-x64.tar.gz", 4000, Some(&sha)),
+                    ("1.2.0-linux-arm64.tar.gz", 5000, Some(&sha)),
+                ],
+            )],
+            UpdateChannel::Stable,
+        )
+        .unwrap();
+        assert_eq!(select_asset(&rel, Platform::LinuxX64).unwrap().name, "1.2.0-linux-x64.tar.gz");
+        assert_eq!(select_asset(&rel, Platform::LinuxArm64).unwrap().name, "1.2.0-linux-arm64.tar.gz");
+        // 只有 Linux 资产的 Rust 发布也应被识别
+        let linux_only = ReleaseInfo {
+            tag: "v1.2.0".to_string(),
+            version: Version::parse("1.2.0").unwrap(),
+            prerelease: false,
+            html_url: String::new(),
+            assets: vec![ReleaseAsset {
+                name: "1.2.0-linux-x64.tar.gz".to_string(),
+                size: 4000,
+                digest_sha256: Some(sha),
+                download_url: "https://example.test/1.2.0-linux-x64.tar.gz".to_string(),
+            }],
+        };
+        assert!(is_rust_release(&linux_only));
+        assert!(select_asset(&linux_only, Platform::LinuxX64).is_some());
+        assert!(select_asset(&linux_only, Platform::WindowsX64).is_none());
+        assert!(select_asset(&linux_only, Platform::MacArm64).is_none());
+        // 没有摘要 / http 地址：Linux 也不接收
+        let mut bad = linux_only.clone();
+        bad.assets[0].digest_sha256 = None;
+        assert!(select_asset(&bad, Platform::LinuxX64).is_none());
+        let mut insecure = linux_only.clone();
+        insecure.assets[0].download_url = "http://example.test/1.2.0-linux-x64.tar.gz".to_string();
+        assert!(select_asset(&insecure, Platform::LinuxX64).is_none());
     }
 
     #[test]
@@ -1465,5 +1619,34 @@ mod tests {
         assert!(s.contains("'/Applications/Face'\\''s World.app'"));
         assert!(s.contains("ditto -x -k"));
         assert!(s.contains("/usr/bin/open"));
+    }
+
+    #[test]
+    fn linux_update_script_quotes_paths() {
+        let s = linux_update_script(
+            Path::new("/tmp/a b/1.2.0-linux-x64.tar.gz"),
+            Path::new("/opt/Face's World/FacesWorld"),
+        )
+        .unwrap();
+        assert!(s.starts_with("#!/bin/sh\n"));
+        assert!(s.contains("TAR='/tmp/a b/1.2.0-linux-x64.tar.gz'"));
+        assert!(s.contains("EXE='/opt/Face'\\''s World/FacesWorld'"));
+        assert!(s.contains("DIR='/opt/Face'\\''s World'"));
+        assert!(s.contains("tar -xzf \"$TAR\" -C \"$TMP\""));
+        assert!(s.contains("NEW=\"$(find \"$TMP\" -maxdepth 2 -type f -name FacesWorld | head -n 1)\""));
+        assert!(s.contains("mv -f \"$STAGED\" \"$EXE\""));
+        // 不覆盖用户数据目录：脚本里不出现 rm -rf 数据路径，也不碰 resourcepacks / window.json
+        assert!(!s.contains("resourcepacks"));
+        assert!(!s.contains("window.json"));
+        assert!(!s.contains("rm -rf \"$DIR"));
+        #[cfg(target_os = "linux")]
+        {
+        // 用真实 sh 做语法检查（只在 Linux 上执行；Windows 没有 /bin/sh）
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.sh");
+        fs::write(&path, &s).unwrap();
+        let out = std::process::Command::new("/bin/sh").args(["-n"]).arg(&path).output().unwrap();
+        assert!(out.status.success(), "sh -n failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }

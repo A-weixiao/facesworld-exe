@@ -27,6 +27,7 @@ function check(name, cond, detail) {
 const bridge = fs.readFileSync(path.join(RUST, 'bridge.rs'), 'utf8');
 const win = fs.readFileSync(path.join(RUST, 'win.rs'), 'utf8');
 const mac = fs.readFileSync(path.join(RUST, 'mac.rs'), 'utf8');
+const linux = fs.readFileSync(path.join(RUST, 'linux.rs'), 'utf8');
 
 // ============================================================
 // 1. 从 bridge.rs 抽出 open_site_auth_script 的模板
@@ -154,6 +155,14 @@ check(
   /fn on_site_auth_done[\s\S]{0,600}switch_view\(true\)/.test(win),
 );
 check('macOS 同样处理登录/登出/完成消息', /fn site_auth/.test(mac) && /fn site_logout/.test(mac) && /fn on_site_auth_done/.test(mac));
+check(
+  'Linux 同样处理登录/登出/完成消息',
+  /fn site_auth/.test(linux) && /fn site_logout/.test(linux) && /fn on_site_auth_done/.test(linux),
+);
+check(
+  '登录完成后切回编辑器（Linux）',
+  /fn on_site_auth_done[\s\S]{0,600}switch_view\(true\)/.test(linux),
+);
 
 // ============================================================
 // 5. 编辑器侧不再自带认证 UI

@@ -177,11 +177,17 @@ check('缺文件被标记错误', !!byId['missing-file'] && !!byId['missing-file
 // 位置，所以这条测试此前恒为真、发现不了防护失效。
 //
 // 正确做法：把"解压根"的每一级祖先都查一遍。
-const cacheRoot = path.join(
-  process.env.LOCALAPPDATA || '',
-  'FacesWorld',
-  'packs',
-);
+// Linux 上数据目录是 ${XDG_DATA_HOME:-~/.local/share}/FacesWorld；Windows 仍是 %LOCALAPPDATA%\FacesWorld。
+const cacheRoot =
+  process.platform === 'linux'
+    ? path.join(
+        process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+          ? process.env.XDG_DATA_HOME
+          : path.join(process.env.HOME || '', '.local', 'share'),
+        'FacesWorld',
+        'packs',
+      )
+    : path.join(process.env.LOCALAPPDATA || '', 'FacesWorld', 'packs');
 
 // 从解压根往上走两级，逐级检查 evil.txt 有没有被写出去
 const escapedCandidates = [

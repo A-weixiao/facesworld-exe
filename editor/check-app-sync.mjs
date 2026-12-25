@@ -49,10 +49,11 @@ function readEditorSources() {
 
 const win = readRust('win.rs');
 const mac = readRust('mac.rs');
+const linux = readRust('linux.rs');
 const bridge = readRust('bridge.rs');
 const server = readRust('server.rs');
 const titlebar = readRust('titlebar.rs');
-const program = win + '\n' + mac + '\n' + bridge + '\n' + server;
+const program = win + '\n' + mac + '\n' + linux + '\n' + bridge + '\n' + server;
 const appJs = readEditorSources();
 
 // ============================================================
@@ -66,6 +67,7 @@ check(
 check('Windows 宿主实现了从维基窗口同步', /fn sync_session_to_editor/.test(win) && /cookie_manager\.GetCookies/.test(win));
 check('Windows 宿主只同步站点域下的 Cookie', /ends_with\(&site_host\)/.test(win));
 check('macOS 宿主同样同步站点域 Cookie', /fn sync_session_to_editor/.test(mac) && /ends_with\(&site_host\)/.test(mac));
+check('Linux 宿主同样同步站点域 Cookie', /fn sync_session_to_editor/.test(linux) && /ends_with\(&site_host\)/.test(linux) && /cookies_for_url/.test(linux));
 
 // ============================================================
 // 2. 会话同步：编辑器侧
@@ -80,6 +82,7 @@ check(
 // 3. 主题同步
 // ============================================================
 check('宿主实现了推送主题', /fn push_theme_to_editor/.test(win));
+check('Linux 宿主实现了推送主题', /fn push_theme_to_editor/.test(linux) && /__fwApplyHostTheme/.test(linux));
 check(
   '网页侧把颜色归一成 rgb()（关键：hsl 由浏览器归一）',
   /probeEl\.style\.color = raw/.test(program) &&
@@ -91,6 +94,7 @@ check(
   /fw:need-theme/.test(appJs) && /fw:need-theme/.test(program),
 );
 check('主题推送有去重（颜色没变不重复推）', /last_pushed_theme/.test(win));
+check('Linux 主题推送有去重（颜色没变不重复推）', /last_pushed_theme/.test(linux));
 
 // ---- 主题不再只依赖系统偏好 ----
 check(

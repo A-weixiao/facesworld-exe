@@ -9,7 +9,7 @@
 #   dist/macos/<version>-macos-<arch>.zip  分发包（zip 保留可执行权限与符号链接）
 #
 # 说明：
-#   · 版本号取自仓库根 Cargo.toml 的 package.version（当前 1.1.0）。
+#   · 版本号取自仓库根 Cargo.toml 的 package.version（当前 1.1.1）。
 #   · 未做 Developer ID 签名与公证：首次打开需在「系统设置 → 隐私与安全性」里放行，
 #     或执行 `xattr -dr com.apple.quarantine "/Applications/Face's World.app"`。
 #   · 编辑器产物 editor/src/dist 在编译时由 build.rs 内嵌进可执行文件，运行时不落盘。

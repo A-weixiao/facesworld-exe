@@ -3,19 +3,19 @@
 ; ============================================================
 ;
 ; 用法（由 installer/build.ps1 调用；也可手动 ISCC 编译）：
-;   ISCC.exe /DAppVersion=1.1.0 /DStageDir=<待安装文件目录>
-;             /DOutputDir=<输出目录> /DOutputBaseFilename=FacesWorld-1.1.0-windows-x64-rust
+;   ISCC.exe /DAppVersion=1.1.1 /DStageDir=<待安装文件目录>
+;             /DOutputDir=<输出目录> /DOutputBaseFilename=FacesWorld-1.1.1-windows-x64-rust
 ;             /DSetupIcon=<appicon.ico 绝对路径> installer\FacesWorld.iss
 ;
 ; 只有一个变体：Rust 外壳（原生 FacesWorld.exe + WebView2Loader.dll）。
 ; 只需要 WebView2 Runtime，不依赖 .NET。AppId 沿用 Rust 版一直使用的那个，
-; 当前版本 1.1.0 是 Rust 外壳的首个正式版（由早期 Rust 预览 1.0.8-alpha → 测试版 1.1.0-alpha 演进而来）。
+; 当前版本 1.1.1 是 v1.1.0 的修订版（由早期 Rust 预览 1.0.8-alpha → 测试版 1.1.0-alpha → 正式版 1.1.0 演进而来）。
 ; 用户数据在 %LOCALAPPDATA%\FacesWorld 下（登录态、资源包等），安装 / 卸载
 ; 都不会碰那个目录，也不会删除用户放在 resourcepacks\ 里的内容。
 ; ============================================================
 
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.1.1"
 #endif
 #ifndef AppName
   #define AppName "Face's World 维基"

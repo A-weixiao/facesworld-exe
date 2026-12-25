@@ -13,7 +13,9 @@ if (!port) {
   process.exit(1);
 }
 
-const browser = await chromium.launch({ channel: 'msedge' });
+const browser = await chromium.launch(
+  process.platform === 'linux' ? { args: ['--no-sandbox'] } : { channel: 'msedge' },
+);
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 
 const errors = [];

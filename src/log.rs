@@ -1,5 +1,6 @@
-// 诊断日志：写 %LOCALAPPDATA%\FacesWorld\logs\app.log（Windows）或
-// ~/Library/Logs/FacesWorld/app.log（macOS），滚动保留 4 个文件。
+// 诊断日志：写 %LOCALAPPDATA%\FacesWorld\logs\app.log（Windows）、
+// ~/Library/Logs/FacesWorld/app.log（macOS）或
+// ${XDG_STATE_HOME:-~/.local/state}/FacesWorld/logs/app.log（Linux），滚动保留 4 个文件。
 //
 // 任何失败路径都留下痕迹，日志不写令牌与文件内容。
 
@@ -23,13 +24,35 @@ pub fn log_dir() -> PathBuf {
             .unwrap_or_else(|| PathBuf::from("."));
         return home.join("Library").join("Logs").join("FacesWorld");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        return linux_log_dir(
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        );
+    }
+    #[cfg(target_os = "windows")]
     {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         base.join("FacesWorld").join("logs")
     }
+}
+
+/// Linux XDG 日志目录：XDG_STATE_HOME（仅绝对路径有效）优先，否则 ~/.local/state；
+/// 再拼 FacesWorld/logs。与数据目录分开，符合 XDG Base Directory 规范。
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_log_dir(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let base = match xdg_state_home {
+        Some(dir) if dir.is_absolute() && !dir.as_os_str().is_empty() => dir,
+        _ => match home {
+            Some(home) if !home.as_os_str().is_empty() => home.join(".local").join("state"),
+            _ => PathBuf::from("."),
+        },
+    };
+    base.join("FacesWorld").join("logs")
 }
 
 #[cfg(windows)]
@@ -41,7 +64,7 @@ fn stamp() -> String {
     )
 }
 
-/// 非 Windows 平台（macOS）：按 UTC 时间输出 ISO-8601 风格时间戳，带毫秒。
+/// 非 Windows 平台（macOS / Linux）：按 UTC 时间输出 ISO-8601 风格时间戳，带毫秒。
 #[cfg(not(windows))]
 fn stamp() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};

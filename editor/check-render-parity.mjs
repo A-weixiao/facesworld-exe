@@ -57,7 +57,9 @@ const PROBE = function () {
 // ============================================================
 // A. 浏览器原生
 // ============================================================
-const browser = await chromium.launch({ channel: 'msedge' });
+const browser = await chromium.launch(
+  process.platform === 'linux' ? { args: ['--no-sandbox'] } : { channel: 'msedge' },
+);
 const ref = await browser.newPage({ viewport: { width: W, height: H } });
 await ref.goto('https://facesworld.gn0.cc/', { waitUntil: 'load', timeout: 45000 });
 await ref.waitForTimeout(3500);

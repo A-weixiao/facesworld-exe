@@ -17,7 +17,14 @@ import { chromium } from 'playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SITE_ROOT = path.resolve(__dirname, '..', '..', 'facesworld');
-const EXE = path.resolve(__dirname, '..', 'target', 'release', 'FacesWorld.exe');
+// Linux 可执行文件没有 .exe 后缀；Windows 保持原路径。
+const EXE = path.resolve(
+  __dirname,
+  '..',
+  'target',
+  'release',
+  process.platform === 'win32' ? 'FacesWorld.exe' : 'FacesWorld',
+);
 
 const CDP_PORT = 9666;
 
@@ -89,7 +96,7 @@ function check(name, ok, detail) {
 }
 
 if (!fs.existsSync(EXE)) {
-  console.error('找不到 exe：' + EXE + '\n请先在仓库根运行 cargo build --release。');
+  console.error('找不到可执行文件：' + EXE + '\n请先在仓库根运行 cargo build --release。');
   process.exit(1);
 }
 
@@ -99,7 +106,17 @@ if (!fs.existsSync(EXE)) {
 // 所以测试不能假设里面已经有包。用 examples/sample-mono 作素材，
 // 复制成 _test-pack 再清理，不污染用户的目录。
 const EXAMPLES = path.resolve(__dirname, '..', 'examples', 'sample-mono');
-const packsRoot = path.resolve(EXE, '..', 'resourcepacks');
+// 资源包目录：Windows 在可执行文件旁；Linux / macOS 在每用户数据目录的 FacesWorld/resourcepacks。
+const packsRoot =
+  process.platform === 'linux'
+    ? path.join(
+        process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+          ? process.env.XDG_DATA_HOME
+          : path.join(process.env.HOME || '', '.local', 'share'),
+        'FacesWorld',
+        'resourcepacks',
+      )
+    : path.resolve(EXE, '..', 'resourcepacks');
 const testPackDir = path.join(packsRoot, '_test-pack');
 
 function installTestPack() {

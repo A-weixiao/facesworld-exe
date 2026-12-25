@@ -22,6 +22,10 @@ function locate(needle, prefer) {
     .readdirSync(RUST)
     .filter((f) => f.endsWith('.rs'))
     .sort();
+  // 同一条安全逻辑在多个平台宿主里都有实现：优先挑包含 prefer 文件名的那个，
+  // 否则按排序命中第一个（Windows 之前就是 host.rs / mac.rs，Linux 引入后仍需优先原目标）。
+  const preferred = files.find((f) => f === prefer && fs.readFileSync(path.join(RUST, f), 'utf8').includes(needle));
+  if (preferred) return path.join(RUST, preferred);
   for (const f of files) {
     if (fs.readFileSync(path.join(RUST, f), 'utf8').includes(needle)) return path.join(RUST, f);
   }

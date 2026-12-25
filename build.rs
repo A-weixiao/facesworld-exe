@@ -1,7 +1,8 @@
 // 构建脚本：
 //   1. 把 editor/src/dist 下的编辑器产物生成成一个内嵌资源表
 //      （HTML/JS/CSS 全部打进 exe，不落盘）。
-//   2. GNU 目标下把 WebView2Loader.dll 复制到可执行文件旁边。
+//   2. Windows GNU 目标下把 WebView2Loader.dll 复制到可执行文件旁边。
+//      Linux 同样内嵌编辑器资源，但 WebKitGTK 由系统提供，不需要附带 DLL。
 
 use std::env;
 use std::fs;
@@ -83,8 +84,11 @@ fn main() {
     code.push_str("];\n");
     fs::write(out_dir.join("embedded_assets.rs"), code).unwrap();
 
-    // ---- GNU 目标的 WebView2Loader.dll ----
-    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+    // ---- Windows GNU 目标的 WebView2Loader.dll ----
+    // Linux GNU 目标（target_env = "gnu"）不需要也不能复制 Windows 的加载器。
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
         if let Some(dll) = find_loader() {
             // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out，profile 目录是第 4 级祖先
             let profile_dir = out_dir.ancestors().nth(4).map(|p| p.to_path_buf());
