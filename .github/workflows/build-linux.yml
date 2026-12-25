@@ -83,6 +83,10 @@ jobs:
 
       - name: Rust 类型检查（arm64 交叉；仅编译检查，不产出 arm64 包）
         if: matrix.arch == 'arm64'
+        # 交叉类型检查不链接、也不需要 arm64 的 GTK/WebKitGTK 开发包；
+        # 不设 DOCS_RS 时 glib-sys 等 *-sys 构建脚本会在 pkg-config 探测处报错（缺少交叉 sysroot）。
+        env:
+          DOCS_RS: '1'
         run: cargo check --locked --target aarch64-unknown-linux-gnu
 
       - name: 宿主契约测试与编辑器安全检查
