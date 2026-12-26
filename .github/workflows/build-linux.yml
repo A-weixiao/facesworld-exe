@@ -81,16 +81,16 @@ jobs:
         if: matrix.arch == 'x64'
         run: cargo test --locked
 
-      - name: 安装 arm64 交叉编译器（仅类型检查用）
+      - name: 安装 arm64 交叉编译工具链（仅类型检查用）
         if: matrix.arch == 'arm64'
         run: |
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Rust 类型检查（arm64 交叉；仅编译检查，不产出 arm64 包）
         if: matrix.arch == 'arm64'
         # 交叉类型检查不链接、也不需要 arm64 的 GTK/WebKitGTK 开发包；
         # 不设 DOCS_RS 时 glib-sys 等 *-sys 构建脚本会在 pkg-config 探测处报错（缺少交叉 sysroot）；
-        # ring 的构建脚本需要用 aarch64 交叉 gcc 编译其 C/汇编源码。
+        # ring 的构建脚本仍需用 aarch64 交叉 gcc + arm64 libc 头文件编译其 C/汇编源码（libc6-dev-arm64-cross 提供 bits/*）。
         env:
           DOCS_RS: '1'
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
