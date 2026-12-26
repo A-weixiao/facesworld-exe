@@ -590,7 +590,7 @@ Linux 版在开发机（Windows）上只能做交叉类型检查，真实链接�
 - 本机：`editor` 生产构建；`cargo test --offline` 58 项通过、1 项联网测试忽略（含 Linux 自启路径 / desktop 项转义、Linux 更新脚本与资产选择测试）；
   宿主契约 `rust-contracts` 22 项、`script-section` + `host-contracts` 15 项通过；`check-security` / `check-app-sync` / `check-site-auth` / `check-mutation` 通过；
   `cargo check --target x86_64-unknown-linux-gnu`（`DOCS_RS=1` 跳过 pkg-config）对 `src/linux.rs` 与共享模块**类型检查通过**，不产出 Linux 二进制。
-- GitHub Actions：`build-linux` 在 Ubuntu 24.04 上安装 GTK3 / WebKitGTK 4.1 开发包，真实编译、跑测试并打包 `1.1.1-linux-x64.tar.gz` 作为 artifact。
+- GitHub Actions：`build-linux` 在 Ubuntu 24.04 上安装 GTK3 / WebKitGTK 4.1 开发包，真实编译、跑测试并打包 `1.1.1-linux-x64.tar.gz` 作为 artifact；v1.1.1 发布时 run [51875035028](https://github.com/A-weixiao/facesworld-pc/actions/runs/51875035028) 两个 job 均通过（x64 真实链接并上传 tar.gz；arm64 交叉 `cargo check` 通过，仅类型检查不产出 arm64 包）。
 - **未做人工界面实测**：WebKitGTK 下的视图切换、注入同步、登录复用、下载拦截、托盘与自启、更新替换重启都只经过类型检查 / 单元测试 / 契约测试，
   尚未在带桌面的 Linux 上运行验证；首次实机运行请留意日志。
 ### v1.1.0 / v1.1.1 发行说明
